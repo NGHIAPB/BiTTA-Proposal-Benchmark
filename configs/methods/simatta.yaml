@@ -6,7 +6,8 @@ binary_feedback: true   # tich hop san trong thuat toan (KHONG dung --enable_bit
 settings: [continuous, mixed, fully]   # ca 3; waterbirds CHI o fully
 model: resnet18   # hoac resnet18_pretrained tuy dataset, giong 5 phuong phap con lai cua ho BiTTA
 memory_type: FIFO
-lr: null   # khong truyen --lr -> dung mac dinh opt['learning_rate'] theo dataset (giong cot lr cua BiTTA)
+lr: null   # khong truyen --lr -> opt['learning_rate'] mac dinh trong conf.py (1e-3; RIENG cifar10/cifar100 la 0.1 -> phai ghi de).
+           # run_bitta_family.sh tu truyen --lr 1e-4 + e_h=1e-3, e_l=1e-4 (cifar10) / 1e-5 (cifar100) theo Phu luc D cua BiTTA.
 atta_budget: 100000        # tran so mau duoc hoi oracle tich luy
 atta_cold_start: 100       # so mau source-like toi thieu truoc khi het uu tien trong so cho chung (<0.2)
 atta_inc_rate: 1.0         # muc tang so cluster (n_clusters) moi batch co active sample selection
@@ -17,5 +18,6 @@ notes: >
   Port tu BiTTA/learner/simatta_bin.py (ban phan hoi nhi phan cua SimATTA goc, duoc chinh tac gia BiTTA dung lam
   baseline so sanh). Khac DeYO (da go khoi project): dung chung entrypoint src/main.py / scripts/run_bitta_family.sh
   voi TENT*/SAR*/EATA*/BiTTA, khong can runner/adapter dataset rieng. eh/el/steps/train_bs da tune theo paper goc cho
-  pacs, tiny-imagenet, imagenetR; cac dataset con lai (cifar10/cifar100/colored-mnist/waterbirds) dung mac dinh
+  pacs, tiny-imagenet, imagenetR; cifar10/cifar100 dung cau hinh da tune trong Phu luc D cua BiTTA (lr=1e-4,
+  e_h=1e-3, e_l=1e-4 / 1e-5, truyen tu run_bitta_family.sh); colored-mnist/waterbirds dung mac dinh
   atta_upper_th/atta_lower_th/atta_batch_size qua CLI -- CHUA tinh chinh, coi ket qua la xu huong.

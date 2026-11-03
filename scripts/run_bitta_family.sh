@@ -144,6 +144,20 @@ case $METHOD in
     EXTRA=(--method SimATTA --memory_type FIFO
            --atta_limit_mem_size "${ATTA_LIMIT_MEM_SIZE:-300}")
     if [ -n "${ATTA_ENABLE_SKIP:-}" ]; then EXTRA+=(--enable_skip "$ATTA_ENABLE_SKIP"); fi
+    # CIFAR-10-C / CIFAR-100-C: KHONG truyen --lr se roi vao opt['learning_rate'] = 0.1 (lr huan luyen
+    # nguon trong conf.py) -> huy mo hinh (SimATTA ra ~chance). Dung cau hinh da tune trong Phu luc D cua
+    # BiTTA: lr=1e-4, e_h=1e-3, e_l=1e-4 (CIFAR-10) / 1e-5 (CIFAR-100). Cac dataset khac giu nguyen
+    # (khong truyen --lr -> opt mac dinh 1e-3; PACS/Tiny dung nguong rieng trong learner/simatta.py).
+    # Ghi de bang ATTA_LR / ATTA_UPPER_TH / ATTA_LOWER_TH neu can.
+    case $DATASET in
+      cifar10_c)  EXTRA+=(--lr "${ATTA_LR:-0.0001}" --atta_upper_th "${ATTA_UPPER_TH:-0.001}"
+                          --atta_lower_th "${ATTA_LOWER_TH:-0.0001}") ;;
+      cifar100_c) EXTRA+=(--lr "${ATTA_LR:-0.0001}" --atta_upper_th "${ATTA_UPPER_TH:-0.001}"
+                          --atta_lower_th "${ATTA_LOWER_TH:-0.00001}") ;;
+      *)          if [ -n "${ATTA_LR:-}" ]; then EXTRA+=(--lr "$ATTA_LR"); fi
+                  if [ -n "${ATTA_UPPER_TH:-}" ]; then EXTRA+=(--atta_upper_th "$ATTA_UPPER_TH"); fi
+                  if [ -n "${ATTA_LOWER_TH:-}" ]; then EXTRA+=(--atta_lower_th "$ATTA_LOWER_TH"); fi ;;
+    esac
     ;;
   *)
     echo "Method khong hop le: $METHOD"; exit 1 ;;
