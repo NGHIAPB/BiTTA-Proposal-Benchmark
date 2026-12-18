@@ -82,8 +82,8 @@ class DNN():
         else:
             raise NotImplementedError(conf.args.model)
 
-        if conf.args.dataset == "imagenetR":
-            self.net = model  # giu nguyen fc 1000 lop; ResNetDropout(filter=...) loc ra 200 lop cua ImageNet-R
+        if conf.args.dataset in ("imagenetR", "imagenet"):
+            self.net = model  # giu nguyen fc 1000 lop; ResNetDropout(filter=...) loc ra 200 lop cua ImageNet-R neu co
         else:
             num_feats = model.fc.in_features
             num_class = conf.args.opt['num_class']

@@ -11,10 +11,10 @@ from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from .dataset_loader import CORRUPTIONS_15
+from .dataset_loader import CORRUPTIONS_15, SUPPORTED_DATASETS
 from .runner import SUPPORTED_METHODS, get_checkpoint_path, get_device_info, stream_live_run
 
-app = FastAPI(title="BiTTA-Proposal Live GPU Backend", version="1.0.0")
+app = FastAPI(title="BiTTA-Proposal Live GPU Backend", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -23,8 +23,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Optional test hook for injecting synthetic image tensors without changing endpoint routing.
+# Optional test hook for injecting synthetic image tensors in pytest.
 TEST_DATA_LOADER_FN: Callable | None = None
+TEST_OVERRIDE_EPOCHS: int | None = None
 
 
 def _format_sse(event: str, data: dict) -> str:
@@ -34,11 +35,22 @@ def _format_sse(event: str, data: dict) -> str:
 @app.get("/api/health")
 def health():
     dev = get_device_info()
-    weights = {str(s): get_checkpoint_path(s).exists() for s in (0, 1, 2)}
+    datasets_info = {}
+    for ds_id, meta in SUPPORTED_DATASETS.items():
+        if meta["requires_checkpoint"]:
+            weights = {str(s): bool(get_checkpoint_path(ds_id, s).exists()) for s in (0, 1, 2)}
+        else:
+            weights = {"0": True, "1": True, "2": True}
+        datasets_info[ds_id] = {
+            **meta,
+            "weights_available": weights,
+        }
+
     return {
         "status": "ok",
         **dev,
-        "weights_available": weights,
+        "weights_available": datasets_info["cifar100"]["weights_available"],
+        "datasets": datasets_info,
         "supported_corruptions": CORRUPTIONS_15,
         "supported_methods": list(SUPPORTED_METHODS),
     }
@@ -47,19 +59,26 @@ def health():
 @app.get("/api/live/stream")
 async def live_stream(
     request: Request,
+    dataset: str = Query(default="cifar100", description="cifar100 | tiny_imagenet | imagenet_c"),
     corruptions: str = Query(
         default="gaussian_noise,shot_noise,defocus_blur,snow",
-        description="Comma-separated list of CIFAR-100-C corruption IDs",
+        description="Comma-separated list of corruption IDs",
     ),
     samples_per_corruption: int = Query(default=512, ge=64, le=10000),
     methods: str = Query(default="bitta_proposal,bitta_baseline"),
     seed: int = Query(default=0, ge=0, le=2),
     reset_per_corruption: bool = Query(default=False),
 ):
+    if dataset not in SUPPORTED_DATASETS:
+        return StreamingResponse(
+            iter([_format_sse("error", {"message": f"Invalid dataset: {dataset}"})]),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+
     corr_list = [c.strip() for c in corruptions.split(",") if c.strip()]
     method_list = [m.strip() for m in methods.split(",") if m.strip()]
 
-    # Validate before starting stream so invalid requests still return informative SSE error events cleanly.
     if not corr_list or any(c not in CORRUPTIONS_15 for c in corr_list):
         bad = [c for c in corr_list if c not in CORRUPTIONS_15]
         return StreamingResponse(
@@ -88,8 +107,10 @@ async def live_stream(
                 methods=method_list,
                 seed=seed,
                 reset_per_corruption=reset_per_corruption,
+                dataset=dataset,
                 data_loader_fn=TEST_DATA_LOADER_FN,
                 stop_event=stop_event,
+                override_epochs=TEST_OVERRIDE_EPOCHS,
             )
             for evt, payload in gen:
                 if stop_event.is_set():

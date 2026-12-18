@@ -13,21 +13,43 @@ export default function App() {
     let cancelled = false
     async function load() {
       try {
-        const [contRes, fullyRes, samplesRes] = await Promise.all([
-          fetch('/data/continuous.json'),
-          fetch('/data/fully.json'),
-          fetch('/data/samples.json'),
-        ])
-        if (!contRes.ok || !fullyRes.ok || !samplesRes.ok) {
+        const [contRes, fullyRes, samplesRes, tinyContRes, tinySamplesRes, fullyReplayRes] =
+          await Promise.all([
+            fetch('/data/continuous.json'),
+            fetch('/data/fully.json'),
+            fetch('/data/samples.json'),
+            fetch('/data/tiny_continuous.json'),
+            fetch('/data/tiny_samples.json'),
+            fetch('/data/fully_replay.json'),
+          ])
+        if (
+          !contRes.ok ||
+          !fullyRes.ok ||
+          !samplesRes.ok ||
+          !tinyContRes.ok ||
+          !tinySamplesRes.ok ||
+          !fullyReplayRes.ok
+        ) {
           throw new Error('Failed to load benchmark replay JSON bundles')
         }
-        const [continuous, fully, samples] = await Promise.all([
-          contRes.json(),
-          fullyRes.json(),
-          samplesRes.json(),
-        ])
+        const [continuous, fully, samples, tinyContinuous, tinySamples, fullyReplay] =
+          await Promise.all([
+            contRes.json(),
+            fullyRes.json(),
+            samplesRes.json(),
+            tinyContRes.json(),
+            tinySamplesRes.json(),
+            fullyReplayRes.json(),
+          ])
         if (!cancelled) {
-          setBundle({ continuous, fully, samples })
+          setBundle({
+            continuous,
+            fully,
+            samples,
+            tinyContinuous,
+            tinySamples,
+            fullyReplay,
+          })
         }
       } catch (err) {
         if (!cancelled) setError(err.message)
@@ -56,16 +78,21 @@ export default function App() {
 
             {!bundle && !error && (
               <div className="glass-card rounded-2xl p-10 text-center text-sm text-slate-300">
-                Loading verified CIFAR-100-C experiment logs and image packs...
+                Loading verified CIFAR-100-C & Tiny-ImageNet-C experiment logs and image packs...
               </div>
             )}
 
             {bundle && (
               <>
                 {activeTab === 'continuous' ? (
-                  <ContinuousView data={bundle.continuous} samples={bundle.samples} />
+                  <ContinuousView
+                    datasets={{
+                      cifar100: { data: bundle.continuous, samples: bundle.samples },
+                      tiny_imagenet: { data: bundle.tinyContinuous, samples: bundle.tinySamples },
+                    }}
+                  />
                 ) : (
-                  <FullyView data={bundle.fully} />
+                  <FullyView data={bundle.fully} replay={bundle.fullyReplay} />
                 )}
               </>
             )}

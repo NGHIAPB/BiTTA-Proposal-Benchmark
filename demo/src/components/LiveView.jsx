@@ -50,6 +50,30 @@ const ALL_CORRUPTIONS = [
 const DEFAULT_CORRUPTIONS = ['gaussian_noise', 'shot_noise', 'defocus_blur', 'snow']
 const SAMPLE_OPTIONS = [128, 256, 512, 1024, 2048]
 
+const LIVE_DATASETS = [
+  {
+    id: 'cifar100',
+    label: 'CIFAR-100-C (100 cls)',
+    defaultSamples: 512,
+    hparams: '32×32 · E=3 · lr=1e-4 · dropout=0.3 · MC=4 · restore=0',
+    requiresCkpt: true,
+  },
+  {
+    id: 'tiny_imagenet',
+    label: 'Tiny-ImageNet-C (200 cls)',
+    defaultSamples: 256,
+    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01',
+    requiresCkpt: true,
+  },
+  {
+    id: 'imagenet_c',
+    label: 'ImageNet-C (1,000 cls)',
+    defaultSamples: 256,
+    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (torchvision IMAGENET1K_V1)',
+    requiresCkpt: false,
+  },
+]
+
 function normalizeBaseUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '')
 }
@@ -118,6 +142,7 @@ export default function LiveView() {
   const [healthStatus, setHealthStatus] = useState({ state: 'idle', data: null, error: null })
   const [showGuide, setShowGuide] = useState(false)
 
+  const [dataset, setDataset] = useState('cifar100')
   const [selectedCorruptions, setSelectedCorruptions] = useState(DEFAULT_CORRUPTIONS)
   const [samplesPerCorruption, setSamplesPerCorruption] = useState(512)
   const [resetPerCorruption, setResetPerCorruption] = useState(false)
@@ -221,6 +246,7 @@ export default function LiveView() {
     setStreamState('connecting')
 
     const params = new URLSearchParams({
+      dataset,
       corruptions: selectedCorruptions.join(','),
       samples_per_corruption: String(samplesPerCorruption),
       methods: 'bitta_proposal,bitta_baseline',
@@ -427,6 +453,54 @@ export default function LiveView() {
             >
               Fast 512 imgs
             </button>
+          </div>
+        </div>
+
+        {/* Dataset selector */}
+        <div className="space-y-2 border-b border-slate-700/60 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-300">Target Dataset</span>
+            <div className="flex flex-wrap gap-1.5">
+              {LIVE_DATASETS.map((ds) => {
+                const active = dataset === ds.id
+                return (
+                  <button
+                    key={ds.id}
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => {
+                      setDataset(ds.id)
+                      setSamplesPerCorruption(ds.defaultSamples)
+                    }}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                      active
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {ds.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span className="font-mono-num">
+              {LIVE_DATASETS.find((d) => d.id === dataset)?.hparams}
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 font-medium ${
+                dataset === 'imagenet_c'
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {dataset === 'imagenet_c'
+                ? 'No checkpoint needed'
+                : healthStatus.data?.datasets?.[dataset]?.weights_available?.[String(seed)] === true
+                ? `Seed ${seed} checkpoint ready`
+                : `Requires cp_last_${seed}.pth.tar on backend`}
+            </span>
           </div>
         </div>
 

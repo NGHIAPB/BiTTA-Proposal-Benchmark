@@ -12,6 +12,7 @@ import {
   Eye,
   X,
   SlidersHorizontal,
+  Database,
 } from 'lucide-react'
 import {
   ResponsiveContainer,
@@ -30,6 +31,11 @@ const CATEGORY_STYLE = {
   Weather: 'border-teal-500/35 text-teal-300 bg-teal-500/10',
   Digital: 'border-amber-500/35 text-amber-300 bg-amber-500/10',
 }
+
+const DATASET_TABS = [
+  { id: 'cifar100', label: 'CIFAR-100-C (100 classes)' },
+  { id: 'tiny_imagenet', label: 'Tiny-ImageNet-C (200 classes)' },
+]
 
 function CustomTooltip({ active, payload, methods, metricMode }) {
   if (!active || !payload || !payload.length) return null
@@ -84,7 +90,11 @@ function CustomTooltip({ active, payload, methods, metricMode }) {
   )
 }
 
-export default function ContinuousView({ data, samples }) {
+export default function ContinuousView({ datasets }) {
+  const [datasetId, setDatasetId] = useState('cifar100')
+  const activeBundle = datasets[datasetId] || datasets.cifar100
+  const { data, samples } = activeBundle
+
   const [seedKey, setSeedKey] = useState('avg')
   const [frameIdx, setFrameIdx] = useState(239)
   const [isPlaying, setIsPlaying] = useState(false)
@@ -99,6 +109,19 @@ export default function ContinuousView({ data, samples }) {
   const timeline = data.timelines[seedKey]
   const totalFrames = timeline.length
   const currentFrame = timeline[Math.min(frameIdx, totalFrames - 1)]
+
+  const propMethod = data.methods.find((m) => m.id === 'bitta_proposal')
+  const baseMethod = data.methods.find((m) => m.id === 'bitta_baseline')
+  const endDelta = propMethod.mean - baseMethod.mean
+
+  const handleSelectDataset = (nextId) => {
+    if (nextId === datasetId || !datasets[nextId]) return
+    const nextTotal = datasets[nextId].data.timelines[seedKey].length
+    setIsPlaying(false)
+    setSelectedSample(null)
+    setDatasetId(nextId)
+    setFrameIdx(nextTotal - 1)
+  }
 
   useEffect(() => {
     if (!isPlaying) return undefined
@@ -150,7 +173,7 @@ export default function ContinuousView({ data, samples }) {
   const deltaVsSar = propAcc - sarAcc
 
   const currentCorruptionId = currentFrame.corruptionId
-  const rawCorruptionSamples = samples.byCorruption[currentCorruptionId] || []
+  const rawCorruptionSamples = samples?.byCorruption?.[currentCorruptionId] || []
 
   const filteredSamples = useMemo(() => {
     if (sampleFilter === 'wins') {
@@ -191,8 +214,31 @@ export default function ContinuousView({ data, samples }) {
 
   return (
     <div className="space-y-5">
-      {/* Stream Control Bar */}
+      {/* Dataset Switcher + Stream Control Bar */}
       <section className="glass-card rounded-2xl p-4 sm:p-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 pb-3">
+          <div className="flex items-center gap-2 text-xs text-slate-300">
+            <Database className="h-4 w-4 text-emerald-400" />
+            <span className="font-semibold text-slate-100">Replay Dataset:</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {DATASET_TABS.map((ds) => (
+              <button
+                key={ds.id}
+                type="button"
+                onClick={() => handleSelectDataset(ds.id)}
+                className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                  datasetId === ds.id
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 shadow-sm'
+                    : 'border-slate-700/80 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {ds.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2.5">
             <button
@@ -328,7 +374,10 @@ export default function ContinuousView({ data, samples }) {
             </span>
           </div>
           <p className="mt-1 font-mono-num text-xs text-slate-400">
-            Final 15-domain avg: <span className="text-slate-200">64.16 ± 0.20%</span>
+            Final 15-domain avg:{' '}
+            <span className="text-slate-200">
+              {propMethod.mean.toFixed(2)} ± {propMethod.std.toFixed(2)}%
+            </span>
           </p>
         </div>
 
@@ -353,7 +402,12 @@ export default function ContinuousView({ data, samples }) {
             </span>
           </div>
           <p className="mt-1 font-mono-num text-xs text-slate-400">
-            End-of-stream Δ: <span className="text-emerald-300">+1.45%</span> (64.16 vs 62.71)
+            End-of-stream Δ:{' '}
+            <span className="text-emerald-300">
+              {endDelta >= 0 ? '+' : ''}
+              {endDelta.toFixed(2)}%
+            </span>{' '}
+            ({propMethod.mean.toFixed(2)} vs {baseMethod.mean.toFixed(2)})
           </p>
         </div>
 
@@ -409,7 +463,7 @@ export default function ContinuousView({ data, samples }) {
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-100">
-              Online Adaptation Trajectory Across 15 Sequential Corruptions
+              Online Adaptation Trajectory Across 15 Sequential Corruptions ({data.dataset})
             </h2>
             <p className="text-xs text-slate-400">
               No model reset between corruptions · Binary feedback budget k=3 / 64-image batch
@@ -489,7 +543,7 @@ export default function ContinuousView({ data, samples }) {
                 tick={{ fill: '#94A3B8', fontSize: 11 }}
               />
               <YAxis
-                domain={[0, 90]}
+                domain={datasetId === 'tiny_imagenet' ? [0, 60] : [0, 90]}
                 stroke="#64748B"
                 tick={{ fill: '#94A3B8', fontSize: 11 }}
                 tickFormatter={(v) => `${v}%`}
@@ -530,11 +584,11 @@ export default function ContinuousView({ data, samples }) {
         <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-100">
-              Authentic CIFAR-100-C Predictions —{' '}
+              Authentic {data.dataset} Predictions —{' '}
               <span className="text-emerald-400">{currentFrame.corruptionName}</span> (Seed 0)
             </h2>
             <p className="text-xs text-slate-400">
-              Real 32x32 corrupted test images aligned to logged online predictions before batch adaptation
+              Real {datasetId === 'tiny_imagenet' ? '64x64 (224x224 eval)' : '32x32'} corrupted test images aligned to logged online predictions before batch adaptation
             </p>
           </div>
 
@@ -579,7 +633,7 @@ export default function ContinuousView({ data, samples }) {
                 <div className="flex items-start gap-3">
                   <img
                     src={item.img}
-                    alt={`CIFAR-100-C ${gtName}`}
+                    alt={`${data.dataset} ${gtName}`}
                     className="pixel-img h-16 w-16 shrink-0 rounded-lg border border-slate-600/80 object-cover"
                   />
                   <div className="min-w-0 flex-1">
@@ -655,7 +709,7 @@ export default function ContinuousView({ data, samples }) {
       {/* Per-Corruption 15x6 Table */}
       <section className="glass-card rounded-2xl p-4 sm:p-5">
         <h2 className="mb-3 text-base font-semibold text-slate-100">
-          Per-Corruption Final Accuracy Breakdown (3-Seed Mean %)
+          Per-Corruption Final Accuracy Breakdown — {data.dataset} (3-Seed Mean %)
         </h2>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-xs">
@@ -731,7 +785,10 @@ export default function ContinuousView({ data, samples }) {
                     {m.mean.toFixed(2)} ± {m.std.toFixed(2)}
                   </td>
                 ))}
-                <td className="pl-3 py-2.5 text-right font-mono-num text-emerald-400">+1.45</td>
+                <td className="pl-3 py-2.5 text-right font-mono-num text-emerald-400">
+                  {endDelta >= 0 ? '+' : ''}
+                  {endDelta.toFixed(2)}
+                </td>
               </tr>
             </tfoot>
           </table>

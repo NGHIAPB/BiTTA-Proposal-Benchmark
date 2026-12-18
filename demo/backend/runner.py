@@ -1,4 +1,4 @@
-"""Real-time BiTTA-Proposal vs BiTTA (Original) streaming runner for the FastAPI backend."""
+"""Real-time BiTTA-Proposal vs BiTTA (Original) streaming runner for CIFAR-100-C, Tiny-ImageNet-C, and ImageNet-C."""
 
 from __future__ import annotations
 
@@ -17,9 +17,15 @@ from unittest.mock import patch
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from PIL import Image
 
-from .dataset_loader import CORRUPTIONS_15, load_cifar100c_corruption
+from .dataset_loader import (
+    CORRUPTIONS_15,
+    SUPPORTED_DATASETS,
+    get_class_names,
+    load_corruption_samples,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
@@ -45,9 +51,10 @@ def _encode_thumb_webp_b64(feat_chw: torch.Tensor) -> str:
     arr = feat_chw.detach().cpu().numpy()
     arr = np.transpose(arr, (1, 2, 0))
     arr = np.clip(arr * 255.0, 0.0, 255.0).round().astype(np.uint8)
-    img = Image.fromarray(arr, mode="RGB").resize((64, 64), Image.BILINEAR)
+    thumb_size = 96 if arr.shape[0] >= 128 else 64
+    img = Image.fromarray(arr, mode="RGB").resize((thumb_size, thumb_size), Image.BILINEAR)
     buf = io.BytesIO()
-    img.save(buf, format="WEBP", quality=85)
+    img.save(buf, format="WEBP", quality=82)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:image/webp;base64,{b64}"
 
@@ -62,22 +69,62 @@ def get_device_info() -> dict:
     }
 
 
-def get_checkpoint_path(seed: int) -> Path:
-    return REPO_ROOT / "pretrained_weights" / "cifar100" / f"cp_last_{seed}.pth.tar"
+def get_checkpoint_path(dataset: str, seed: int) -> Path | None:
+    if dataset == "cifar100":
+        return REPO_ROOT / "pretrained_weights" / "cifar100" / f"cp_last_{seed}.pth.tar"
+    if dataset == "tiny_imagenet":
+        return REPO_ROOT / "pretrained_weights" / "tiny-imagenet" / f"cp_last_{seed}.pth.tar"
+    if dataset == "imagenet_c":
+        return None
+    raise ValueError(f"Unsupported dataset: {dataset}")
 
 
-def _build_method_args(method_id: str, seed: int):
+def _build_method_args(dataset: str, method_id: str, seed: int):
     import conf
     import main as src_main
 
-    ckpt = get_checkpoint_path(seed)
-    if not ckpt.exists():
-        raise FileNotFoundError(f"Missing CIFAR-100 pretrained checkpoint: {ckpt}")
+    if dataset not in SUPPORTED_DATASETS:
+        raise ValueError(f"Unsupported dataset: {dataset}")
+
+    ckpt = get_checkpoint_path(dataset, seed)
+    if ckpt is not None and not ckpt.exists():
+        raise FileNotFoundError(f"Missing pretrained checkpoint for {dataset}: {ckpt}")
+
+    if dataset == "cifar100":
+        src_dataset = "cifar100"
+        model_name = "resnet18"
+        epoch = "3"
+        lr = "0.0001"
+        dropout_rate = "0.3"
+        n_dropouts = "4"
+        restoration_factor = "0.0"
+        base_opt = copy.deepcopy(conf.CIFAR100Opt)
+    elif dataset == "tiny_imagenet":
+        src_dataset = "tiny-imagenet"
+        model_name = "resnet18_pretrained"
+        epoch = "5"
+        lr = "0.00005"
+        dropout_rate = "0.1"
+        n_dropouts = "2"
+        restoration_factor = "0.01"
+        base_opt = copy.deepcopy(conf.TINYIMAGENET_C)
+    else:  # imagenet_c
+        src_dataset = "imagenet"
+        model_name = "resnet18_pretrained"
+        epoch = "5"
+        lr = "0.00005"
+        dropout_rate = "0.1"
+        n_dropouts = "2"
+        restoration_factor = "0.01"
+        base_opt = copy.deepcopy(conf.IMAGENET_R)
+        base_opt["name"] = "imagenet"
+        base_opt["num_class"] = 1000
+        base_opt["classes"] = get_class_names("imagenet_c")
 
     argv = [
         "main.py",
-        "--dataset", "cifar100",
-        "--model", "resnet18",
+        "--dataset", src_dataset,
+        "--model", model_name,
         "--method", "BiTTA",
         "--tgt", "cont",
         "--seed", str(seed),
@@ -85,17 +132,18 @@ def _build_method_args(method_id: str, seed: int):
         "--update_every_x", str(BATCH_SIZE),
         "--memory_size", str(BATCH_SIZE),
         "--memory_type", "ActivePriorityFIFO",
-        "--epoch", "3",
-        "--lr", "0.0001",
+        "--epoch", epoch,
+        "--lr", lr,
         "--weight_decay", "0.0",
-        "--n_dropouts", "4",
-        "--dropout_rate", "0.3",
+        "--n_dropouts", n_dropouts,
+        "--dropout_rate", dropout_rate,
         "--use_learned_stats",
         "--bn_momentum", "0.3",
         "--n_active_sample", "3",
-        "--restoration_factor", "0.0",
-        "--load_checkpoint_path", str(ckpt),
+        "--restoration_factor", restoration_factor,
     ]
+    if ckpt is not None:
+        argv.extend(["--load_checkpoint_path", str(ckpt)])
 
     if method_id == "bitta_proposal":
         argv.extend([
@@ -116,9 +164,8 @@ def _build_method_args(method_id: str, seed: int):
     with patch.object(sys, "argv", argv):
         args = src_main.parse_arguments(argv[1:])
 
-    opt = copy.deepcopy(conf.CIFAR100Opt)
-    opt["learning_rate"] = args.lr
-    args.opt = opt
+    base_opt["learning_rate"] = args.lr
+    args.opt = base_opt
     return args
 
 
@@ -172,10 +219,16 @@ def stream_live_run(
     methods: list[str] | None = None,
     seed: int = 0,
     reset_per_corruption: bool = False,
+    dataset: str = "cifar100",
     data_loader_fn: Callable[[str, int, int], tuple[np.ndarray, np.ndarray]] | None = None,
     stop_event: threading.Event | None = None,
+    override_epochs: int | None = None,
 ) -> Generator[tuple[str, dict], None, None]:
-    """Yield ``(event_name, payload_dict)`` SSE tuples for a live CIFAR-100-C stream."""
+    """Yield ``(event_name, payload_dict)`` SSE tuples for a live stream."""
+    if dataset not in SUPPORTED_DATASETS:
+        yield ("error", {"message": f"Unsupported dataset: {dataset}"})
+        return
+
     if not corruptions:
         yield ("error", {"message": "At least one corruption must be selected."})
         return
@@ -195,6 +248,7 @@ def stream_live_run(
     batches_per_corr = n_samples // BATCH_SIZE
     total_batches = batches_per_corr * len(corruptions)
     total_images = total_batches * BATCH_SIZE
+    ds_meta = SUPPORTED_DATASETS[dataset]
 
     if not _RUN_LOCK.acquire(blocking=False):
         yield ("error", {"message": "Another live TTA run is already active on this server. Please stop it or wait."})
@@ -204,22 +258,27 @@ def stream_live_run(
 
     tmp_dirs: list[tempfile.TemporaryDirectory] = []
     try:
-        # Must set conf.args BEFORE first import of learner.bitta because it reads conf.args.gpu_idx at import time.
-        first_args = _build_method_args(selected_methods[0], seed)
+        first_args = _build_method_args(dataset, selected_methods[0], seed)
+        if override_epochs is not None:
+            first_args.epoch = int(override_epochs)
         conf.args = first_args
 
+        import torchvision
         from learner.bitta import BiTTA
         from models import ResNet
 
-        classes = list(conf.CIFAR100Opt["classes"])
+        classes = get_class_names(dataset)
         dev_info = get_device_info()
+        model_cls = torchvision.models.resnet18 if first_args.model == "resnet18_pretrained" else ResNet.ResNet18
 
         runtimes: dict[str, _MethodRuntime] = {}
         for mid in selected_methods:
             _seed_rngs(seed)
-            m_args = first_args if mid == selected_methods[0] else _build_method_args(mid, seed)
+            m_args = first_args if mid == selected_methods[0] else _build_method_args(dataset, mid, seed)
+            if override_epochs is not None:
+                m_args.epoch = int(override_epochs)
             conf.args = m_args
-            learner = BiTTA(ResNet.ResNet18, corruptions)
+            learner = BiTTA(model_cls, corruptions)
             rt = _MethodRuntime(method_id=mid, args=m_args, learner=learner, classes=classes)
             rt.install_query_hook()
             runtimes[mid] = rt
@@ -228,7 +287,10 @@ def stream_live_run(
             "meta",
             {
                 **dev_info,
-                "dataset": "CIFAR-100-C (Severity 5)",
+                "dataset": dataset,
+                "dataset_name": f"{ds_meta['name']} (Severity 5)",
+                "num_classes": ds_meta["num_classes"],
+                "img_size": ds_meta["img_size"],
                 "seed": int(seed),
                 "reset_per_corruption": bool(reset_per_corruption),
                 "setting": "Fully TTA" if reset_per_corruption else "Continuous Shift",
@@ -242,7 +304,8 @@ def stream_live_run(
             },
         )
 
-        loader = data_loader_fn or (lambda c, n, s: load_cifar100c_corruption(c, n, seed=s))
+        loader = data_loader_fn or (lambda c, n, s: load_corruption_samples(dataset, c, n, seed=s))
+        target_hw = ds_meta["img_size"]
         t_start = time.perf_counter()
         global_batch_idx = 0
 
@@ -251,14 +314,14 @@ def stream_live_run(
                 return
 
             imgs_nhwc, labels_np = loader(corr, n_samples, seed)
-            if len(imgs_nhwc) < n_samples:
-                n_samples_curr = (len(imgs_nhwc) // BATCH_SIZE) * BATCH_SIZE
-            else:
-                n_samples_curr = n_samples
+            n_samples_curr = min(n_samples, (len(imgs_nhwc) // BATCH_SIZE) * BATCH_SIZE)
 
             feats_chw = torch.from_numpy(
                 np.transpose(imgs_nhwc[:n_samples_curr], (0, 3, 1, 2)).astype(np.float32) / 255.0
             )
+            if feats_chw.shape[-2] != target_hw or feats_chw.shape[-1] != target_hw:
+                feats_chw = F.interpolate(feats_chw, size=(target_hw, target_hw), mode="bilinear", align_corners=False)
+
             cls_tensor = torch.from_numpy(labels_np[:n_samples_curr].astype(np.int64))
             domain_tensor = torch.zeros(n_samples_curr, dtype=torch.int64)
             target_set = (feats_chw, cls_tensor, domain_tensor)
