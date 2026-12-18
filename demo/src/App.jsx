@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import Header from './components/Header'
 import ContinuousView from './components/ContinuousView'
 import FullyView from './components/FullyView'
+import LiveView from './components/LiveView'
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('continuous')
@@ -43,24 +44,30 @@ export default function App() {
       <Header activeTab={activeTab} onTabChange={setActiveTab} />
 
       <main className="mx-auto mt-5 max-w-[1440px] px-4 sm:px-6">
-        {error && (
-          <div className="glass-card rounded-2xl border border-rose-500/40 p-6 text-sm text-rose-300">
-            Error loading replay data: {error}
-          </div>
-        )}
-
-        {!bundle && !error && (
-          <div className="glass-card rounded-2xl p-10 text-center text-sm text-slate-300">
-            Loading verified CIFAR-100-C experiment logs and image packs...
-          </div>
-        )}
-
-        {bundle && (
+        {activeTab === 'live' ? (
+          <LiveView />
+        ) : (
           <>
-            {activeTab === 'continuous' ? (
-              <ContinuousView data={bundle.continuous} samples={bundle.samples} />
-            ) : (
-              <FullyView data={bundle.fully} />
+            {error && (
+              <div className="glass-card rounded-2xl border border-rose-500/40 p-6 text-sm text-rose-300">
+                Error loading replay data: {error}
+              </div>
+            )}
+
+            {!bundle && !error && (
+              <div className="glass-card rounded-2xl p-10 text-center text-sm text-slate-300">
+                Loading verified CIFAR-100-C experiment logs and image packs...
+              </div>
+            )}
+
+            {bundle && (
+              <>
+                {activeTab === 'continuous' ? (
+                  <ContinuousView data={bundle.continuous} samples={bundle.samples} />
+                ) : (
+                  <FullyView data={bundle.fully} />
+                )}
+              </>
             )}
           </>
         )}

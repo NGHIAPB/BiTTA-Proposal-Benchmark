@@ -1,0 +1,130 @@
+"""FastAPI SSE server for real-time BiTTA-Proposal vs BiTTA (Original) inference."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from typing import Callable
+
+from fastapi import FastAPI, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+from .dataset_loader import CORRUPTIONS_15
+from .runner import SUPPORTED_METHODS, get_checkpoint_path, get_device_info, stream_live_run
+
+app = FastAPI(title="BiTTA-Proposal Live GPU Backend", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Optional test hook for injecting synthetic image tensors without changing endpoint routing.
+TEST_DATA_LOADER_FN: Callable | None = None
+
+
+def _format_sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+
+
+@app.get("/api/health")
+def health():
+    dev = get_device_info()
+    weights = {str(s): get_checkpoint_path(s).exists() for s in (0, 1, 2)}
+    return {
+        "status": "ok",
+        **dev,
+        "weights_available": weights,
+        "supported_corruptions": CORRUPTIONS_15,
+        "supported_methods": list(SUPPORTED_METHODS),
+    }
+
+
+@app.get("/api/live/stream")
+async def live_stream(
+    request: Request,
+    corruptions: str = Query(
+        default="gaussian_noise,shot_noise,defocus_blur,snow",
+        description="Comma-separated list of CIFAR-100-C corruption IDs",
+    ),
+    samples_per_corruption: int = Query(default=512, ge=64, le=10000),
+    methods: str = Query(default="bitta_proposal,bitta_baseline"),
+    seed: int = Query(default=0, ge=0, le=2),
+    reset_per_corruption: bool = Query(default=False),
+):
+    corr_list = [c.strip() for c in corruptions.split(",") if c.strip()]
+    method_list = [m.strip() for m in methods.split(",") if m.strip()]
+
+    # Validate before starting stream so invalid requests still return informative SSE error events cleanly.
+    if not corr_list or any(c not in CORRUPTIONS_15 for c in corr_list):
+        bad = [c for c in corr_list if c not in CORRUPTIONS_15]
+        return StreamingResponse(
+            iter([_format_sse("error", {"message": f"Invalid corruption(s): {bad or 'empty'}"})]),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+
+    if not method_list or any(m not in SUPPORTED_METHODS for m in method_list):
+        bad = [m for m in method_list if m not in SUPPORTED_METHODS]
+        return StreamingResponse(
+            iter([_format_sse("error", {"message": f"Invalid method(s): {bad or 'empty'}"})]),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[str, dict] | None] = asyncio.Queue()
+    stop_event = threading.Event()
+
+    def _worker():
+        try:
+            gen = stream_live_run(
+                corruptions=corr_list,
+                samples_per_corruption=samples_per_corruption,
+                methods=method_list,
+                seed=seed,
+                reset_per_corruption=reset_per_corruption,
+                data_loader_fn=TEST_DATA_LOADER_FN,
+                stop_event=stop_event,
+            )
+            for evt, payload in gen:
+                if stop_event.is_set():
+                    break
+                fut = asyncio.run_coroutine_threadsafe(queue.put((evt, payload)), loop)
+                fut.result(timeout=30)
+        finally:
+            asyncio.run_coroutine_threadsafe(queue.put(None), loop)
+
+    worker_thread = threading.Thread(target=_worker, daemon=True)
+    worker_thread.start()
+
+    async def event_generator():
+        try:
+            while True:
+                if await request.is_disconnected():
+                    stop_event.set()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                if item is None:
+                    break
+                evt, payload = item
+                yield _format_sse(evt, payload)
+        finally:
+            stop_event.set()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

@@ -1,5 +1,5 @@
 import React from 'react'
-import { Activity, Layers, Database, ShieldCheck } from 'lucide-react'
+import { Activity, Layers, Database, ShieldCheck, Radio } from 'lucide-react'
 
 export default function Header({ activeTab, onTabChange }) {
   return (
@@ -28,7 +28,7 @@ export default function Header({ activeTab, onTabChange }) {
 
         <nav
           aria-label="Evaluation Setting Switcher"
-          className="flex items-center gap-1.5 self-start rounded-xl border border-slate-700/70 bg-slate-900/80 p-1 lg:self-auto"
+          className="flex flex-wrap items-center gap-1.5 self-start rounded-xl border border-slate-700/70 bg-slate-900/80 p-1 lg:self-auto"
         >
           <button
             type="button"
@@ -54,6 +54,25 @@ export default function Header({ activeTab, onTabChange }) {
           >
             <Layers className="h-4 w-4" />
             Fully TTA (7 Methods)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onTabChange('live')}
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-white sm:text-sm ${
+              activeTab === 'live'
+                ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/30'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Radio className="h-4 w-4" />
+            <span>Live GPU Stream</span>
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 rounded-full ${
+                activeTab === 'live' ? 'bg-slate-950 animate-pulse' : 'bg-emerald-400 animate-pulse'
+              }`}
+            />
           </button>
         </nav>
 

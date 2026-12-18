@@ -39,6 +39,7 @@ demo/node_modules/
 demo/dist/
 demo/playwright-report/
 demo/test-results/
+demo/backend/cache/
 
 # Cache & file tam khi test local
 .pytest_cache/
