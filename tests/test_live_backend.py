@@ -162,3 +162,61 @@ def test_live_stream_sse_imagenet_c_1000_classes():
             assert 0 <= q["pred_idx"] < 1000
             assert isinstance(q["gt_name"], str) and len(q["gt_name"]) > 0
             assert isinstance(q["pred_name"], str) and len(q["pred_name"]) > 0
+
+
+def test_imagenet_c_parquet_loader_stratified_and_cached(tmp_path, monkeypatch):
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from PIL import Image
+
+    import demo.backend.dataset_loader as dl
+
+    def _make_row_group_table(start_label: int, count: int) -> pa.Table:
+        img_structs = []
+        labels = []
+        for idx in range(count):
+            lbl = start_label + idx
+            arr = np.full((64, 64, 3), (lbl * 13) % 256, dtype=np.uint8)
+            buf = io.BytesIO()
+            Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+            img_structs.append({"bytes": buf.getvalue(), "path": f"{lbl}.png"})
+            labels.append(lbl)
+        image_type = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
+        return pa.table(
+            {
+                "image": pa.array(img_structs, type=image_type),
+                "label": pa.array(labels, type=pa.int64()),
+            }
+        )
+
+    fake_pq = tmp_path / "zoom_blur_s5.parquet"
+    t0 = _make_row_group_table(0, 20)
+    t1 = _make_row_group_table(20, 20)
+    with pq.ParquetWriter(fake_pq, t0.schema) as writer:
+        writer.write_table(t0)
+        writer.write_table(t1)
+
+    download_calls = {"count": 0}
+
+    def fake_hf_hub_download(**kwargs):
+        download_calls["count"] += 1
+        assert kwargs["filename"] == "data/zoom_blur/severity_5/data-00000.parquet"
+        return str(fake_pq)
+
+    monkeypatch.setattr(dl, "hf_hub_download", fake_hf_hub_download)
+
+    imgs1, lbls1 = dl.load_imagenet_c_corruption("zoom_blur", n_samples=16, seed=0, cache_dir=tmp_path)
+    assert imgs1.shape == (16, 224, 224, 3)
+    assert imgs1.dtype == np.uint8
+    assert lbls1.shape == (16,)
+    assert lbls1.dtype == np.int64
+    assert np.any(lbls1 < 20) and np.any(lbls1 >= 20)
+    assert len(np.unique(lbls1)) == 16
+    assert download_calls["count"] == 1
+
+    imgs2, lbls2 = dl.load_imagenet_c_corruption("zoom_blur", n_samples=16, seed=0, cache_dir=tmp_path)
+    assert download_calls["count"] == 1
+    assert np.array_equal(imgs1, imgs2)
+    assert np.array_equal(lbls1, lbls2)

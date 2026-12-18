@@ -124,6 +124,7 @@ async def live_stream(
     worker_thread.start()
 
     async def event_generator():
+        idle_ticks = 0
         try:
             while True:
                 if await request.is_disconnected():
@@ -132,7 +133,12 @@ async def live_stream(
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=0.5)
                 except asyncio.TimeoutError:
+                    idle_ticks += 1
+                    if idle_ticks >= 20:
+                        idle_ticks = 0
+                        yield ": keepalive\n\n"
                     continue
+                idle_ticks = 0
                 if item is None:
                     break
                 evt, payload = item

@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import concurrent.futures as cf
 import io
 import json
+import shutil
 import tarfile
 from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
-import requests
 from huggingface_hub import hf_hub_download
 from PIL import Image
 
@@ -234,6 +233,69 @@ def load_tiny_imagenet_c_corruption(
     return imgs[:take], labels[:take]
 
 
+def _decode_parquet_image_resized(val, size: tuple[int, int] = (224, 224)) -> np.ndarray:
+    if isinstance(val, dict) and "bytes" in val:
+        pil_img = Image.open(io.BytesIO(val["bytes"])).convert("RGB")
+    elif isinstance(val, (bytes, bytearray)):
+        pil_img = Image.open(io.BytesIO(val)).convert("RGB")
+    elif isinstance(val, np.ndarray):
+        pil_img = Image.fromarray(val.astype(np.uint8)).convert("RGB")
+    else:
+        raise TypeError(f"Unsupported parquet image column type: {type(val)}")
+    if pil_img.size != size:
+        pil_img = pil_img.resize(size, Image.BILINEAR)
+    return np.asarray(pil_img, dtype=np.uint8)
+
+
+def _sample_parquet_rows(
+    pq_path: Path,
+    n_samples: int,
+    seed: int,
+    size: tuple[int, int] = (224, 224),
+    shuffle: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    pf = pq.ParquetFile(pq_path)
+    total = pf.metadata.num_rows
+    if total <= 0:
+        raise RuntimeError(f"Parquet file has no rows: {pq_path}")
+
+    take = min(max(1, int(n_samples)), total)
+    rng = np.random.default_rng(int(seed))
+    if take >= total:
+        target_indices = np.arange(total, dtype=np.int64)
+    else:
+        step = total / take
+        starts = np.floor(np.arange(take) * step).astype(np.int64)
+        ends = np.maximum(np.floor((np.arange(take) + 1) * step).astype(np.int64), starts + 1)
+        target_indices = np.array(
+            [int(rng.integers(int(s), min(int(e), total))) for s, e in zip(starts, ends)],
+            dtype=np.int64,
+        )
+
+    imgs_list: list[np.ndarray] = []
+    labels_list: list[int] = []
+    row_start = 0
+    for rg_idx in range(pf.metadata.num_row_groups):
+        rg_rows = pf.metadata.row_group(rg_idx).num_rows
+        row_end = row_start + rg_rows
+        mask = (target_indices >= row_start) & (target_indices < row_end)
+        if np.any(mask):
+            local_idx = (target_indices[mask] - row_start).tolist()
+            table = pf.read_row_group(rg_idx, columns=["image", "label"]).take(local_idx)
+            for v in table["image"].to_pylist():
+                imgs_list.append(_decode_parquet_image_resized(v, size=size))
+            labels_list.extend(int(x) for x in table["label"].to_pylist())
+        row_start = row_end
+
+    imgs = np.stack(imgs_list, axis=0)
+    labels = np.asarray(labels_list, dtype=np.int64)
+    if shuffle:
+        perm = np.random.default_rng(int(seed)).permutation(len(imgs))
+        imgs = imgs[perm]
+        labels = labels[perm]
+    return imgs, labels
+
+
 def load_imagenet_c_corruption(
     corruption: str,
     n_samples: int,
@@ -241,7 +303,7 @@ def load_imagenet_c_corruption(
     shuffle: bool = True,
     cache_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Stream distributed severity-5 rows across ImageNet-1K classes via HF Datasets Server."""
+    """Load stratified severity-5 samples across ImageNet-1K classes via HF Hub Parquet."""
     if corruption not in CORRUPTIONS_15:
         raise ValueError(f"Unsupported corruption '{corruption}'.")
 
@@ -254,52 +316,24 @@ def load_imagenet_c_corruption(
         with np.load(cached_npz) as z:
             return z["images"].astype(np.uint8), z["labels"].astype(np.int64)
 
-    # WNJXYK/TTA-ImageNet-C stores 50,000 rows sorted by class (50 rows/class across 1,000 classes).
-    # Sample evenly spaced chunks across classes so batches cover diverse ImageNet-1K categories quickly.
-    n_chunks = min(32, max(8, (take + 15) // 16))
-    per_chunk = max(1, (take + n_chunks - 1) // n_chunks)
-    offsets = np.linspace(0, 50000 - per_chunk, n_chunks, dtype=int)
-    shift = (int(seed) * 17) % 50
-    offsets = [int(min(50000 - per_chunk, o + shift)) for o in offsets]
-
-    def _fetch_page(offset: int) -> list[tuple[str, int]]:
-        url = (
-            "https://datasets-server.huggingface.co/rows"
-            f"?dataset=WNJXYK%2FTTA-ImageNet-C&config={corruption}&split=severity_5"
-            f"&offset={offset}&length={per_chunk}"
+    pq_path = Path(
+        hf_hub_download(
+            repo_id=HF_IMAGENET_C_DATASET,
+            filename=f"data/{corruption}/severity_5/data-00000.parquet",
+            repo_type="dataset",
+            local_dir=str(resolved_cache),
         )
-        resp = requests.get(url, timeout=30)
-        resp.raise_for_status()
-        rows = resp.json()["rows"]
-        return [(r["row"]["image"]["src"], int(r["row"]["label"])) for r in rows]
-
-    items: list[tuple[str, int]] = []
-    with cf.ThreadPoolExecutor(max_workers=8) as ex:
-        for page_rows in ex.map(_fetch_page, offsets):
-            items.extend(page_rows)
-    items = items[:take]
-
-    def _fetch_img(entry: tuple[str, int]) -> tuple[np.ndarray, int]:
-        img_url, lbl = entry
-        resp = requests.get(img_url, timeout=30)
-        resp.raise_for_status()
-        pil_img = Image.open(io.BytesIO(resp.content)).convert("RGB").resize((224, 224), Image.BILINEAR)
-        return np.asarray(pil_img, dtype=np.uint8), lbl
-
-    imgs_list, labels_list = [], []
-    with cf.ThreadPoolExecutor(max_workers=16) as ex:
-        for arr, lbl in ex.map(_fetch_img, items):
-            imgs_list.append(arr)
-            labels_list.append(lbl)
-
-    imgs = np.stack(imgs_list, axis=0)
-    labels = np.asarray(labels_list, dtype=np.int64)
-    if shuffle:
-        perm = np.random.default_rng(int(seed)).permutation(len(imgs))
-        imgs = imgs[perm]
-        labels = labels[perm]
-
+    )
+    imgs, labels = _sample_parquet_rows(pq_path, take, seed=seed, size=(224, 224), shuffle=shuffle)
     np.savez(cached_npz, images=imgs, labels=labels)
+
+    try:
+        if shutil.disk_usage(resolved_cache).free < 15 * 1024**3:
+            if pq_path.exists() and pq_path.resolve().is_relative_to(resolved_cache.resolve()):
+                pq_path.unlink()
+    except OSError:
+        pass
+
     return imgs, labels
 
 
