@@ -31,12 +31,12 @@ Proposal (chọn theo entropy nhị phân lớn nhất)"*.
 
 ```
 verify/
-  README.md            # file nay
-  common.py            # ham dung chung: cap nhat BN, tinh confidence, chia bin/entropy, ve hinh
-  datasets.py           # cau hinh rieng 4 dataset (checkpoint, dropout, kich thuoc anh, nap anh sach)
-  premise_check.py      # script chinh, chay qua dong lenh
-  .cache/               # (tu sinh) du lieu CIFAR tai ve qua torchvision, khong dua len git
-  results/              # (tu sinh) file .csv + .png ket qua, khong dua len git (tru .gitkeep)
+  README.md            # file này
+  common.py            # hàm dùng chung: cập nhật BN, tính confidence, chia bin/entropy, vẽ hình
+  datasets.py          # cấu hình riêng 4 dataset (checkpoint, dropout, kích thước ảnh, nạp ảnh sạch)
+  premise_check.py     # script chính, chạy qua dòng lệnh
+  .cache/              # (tự sinh) dữ liệu CIFAR tải về qua torchvision, không đưa lên git
+  results/             # (tự sinh) file .csv + .png kết quả, không đưa lên git (trừ .gitkeep)
 ```
 
 ## Cách chạy

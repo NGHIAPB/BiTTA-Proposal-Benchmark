@@ -1,23 +1,23 @@
 # PACS
 
-Chua co du lieu trong thu muc nay (chi la scaffold).
+Chưa có dữ liệu trong thư mục này (chỉ là scaffold).
 
-## Cau truc thu muc can co (chuan torchvision.ImageFolder)
+## Cấu trúc thư mục cần có (chuẩn `torchvision.ImageFolder`)
 ```
 PACS/
-├── art_painting/<7 lop: dog, elephant, giraffe, guitar, horse, house, person>/...jpg
-├── cartoon/<7 lop>/...jpg
-├── photo/<7 lop>/...jpg      (mien nguon)
-└── sketch/<7 lop>/...jpg
+├── art_painting/<7 lớp: dog, elephant, giraffe, guitar, horse, house, person>/...jpg
+├── cartoon/<7 lớp>/...jpg
+├── photo/<7 lớp>/...jpg      (miền nguồn)
+└── sketch/<7 lớp>/...jpg
 ```
 
-## Nguon da xac nhan dung duoc
-Ban DomainBed "kfold" (da loai anh trung lap giua cac domain) — vi du dataset
-`tranductuankien/domain-generalization-dataset` tren Kaggle, duong dan con
+## Nguồn đã xác nhận dùng được
+Bản DomainBed "kfold" (đã loại ảnh trùng lặp giữa các domain) — ví dụ dataset
+`tranductuankien/domain-generalization-dataset` trên Kaggle, đường dẫn con
 `dataset/PACS/kfold/`.
 
 ## Checkpoint pretrained
-Chi co **1 checkpoint dung chung ca 3/5 seed** (khac CIFAR/Tiny-ImageNet co checkpoint
-rieng tung seed) — dat tai `../../pretrained_weights/pacs/cp_last.pth.tar`.
-Neu chua co, can huan luyen source model qua `--method Src --tgt test` (xem
+Chỉ có **1 checkpoint dùng chung cả 3/5 seed** (khác CIFAR/Tiny-ImageNet có checkpoint
+riêng từng seed) — đặt tại `../../pretrained_weights/pacs/cp_last.pth.tar`.
+Nếu chưa có, cần huấn luyện source model qua `--method Src --tgt test` (xem
 `src/main.py`).

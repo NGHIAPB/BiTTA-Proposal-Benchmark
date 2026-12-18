@@ -1,1 +1,1 @@
-Checkpoint WaterBirds (cp_last.pth.tar) dat o day - xem dataset/WaterBirds/README.md
+Checkpoint WaterBirds (`cp_last.pth.tar`) đặt ở đây - xem `dataset/WaterBirds/README.md`

@@ -1,21 +1,21 @@
 # Tiny-ImageNet-C
 
-Chua co du lieu trong thu muc nay (chi la scaffold).
+Chưa có dữ liệu trong thư mục này (chỉ là scaffold).
 
-## Cau truc thu muc can co
+## Cấu trúc thư mục cần có
 ```
 Tiny-ImageNet-C/
-├── origin/Data/train/<200 thu muc lop wnid>/...jpg   (anh sach, mien nguon)
-└── corrupted/<ten_corruption>/<severity 1-5>/<wnid>/...jpg
+├── origin/Data/train/<200 thư mục lớp wnid>/...jpg   (ảnh sạch, miền nguồn)
+└── corrupted/<tên_corruption>/<severity 1-5>/<wnid>/...jpg
 ```
 
-## Nguon dataset tren Kaggle da xac nhan dung duoc
-- Anh sach: `akash2sharma/tiny-imagenet` (giu nguyen cau truc `tiny-imagenet-200/train/`)
-- Anh nhiem: `luckyhathaway/tiny-imagenet-c`
+## Nguồn dataset trên Kaggle đã xác nhận dùng được
+- Ảnh sạch: `akash2sharma/tiny-imagenet` (giữ nguyên cấu trúc `tiny-imagenet-200/train/`)
+- Ảnh nhiễu: `luckyhathaway/tiny-imagenet-c`
 
-## Luu y quan trong
-- Anh 224x224 -> can `--n_dropouts 2` (khong phai 4 mac dinh) de tranh CUDA OOM tren
-  GPU ca nhan (da xac nhan qua thuc nghiem trong de an).
-- Neu chay tren Kaggle: cache trung gian cua target_train_set co the lam day dia
-  20GB working -- xem co che tu dong don cache da cai san trong `src/main.py`
-  (chi kich hoat khi `conf.args.tgt == "cont"`).
+## Lưu ý quan trọng
+- Ảnh 224x224 -> cần `--n_dropouts 2` (không phải 4 mặc định) để tránh CUDA OOM trên
+  GPU cá nhân (đã xác nhận qua thực nghiệm trong đề án).
+- Nếu chạy trên Kaggle: cache trung gian của `target_train_set` có thể làm đầy đĩa
+  20GB working -- xem cơ chế tự động dọn cache đã cài sẵn trong `src/main.py`
+  (chỉ kích hoạt khi `conf.args.tgt == "cont"`).

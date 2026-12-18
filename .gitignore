@@ -27,3 +27,21 @@ verify/archive.zip
 verify/*.docx
 verify/~$*
 report/
+
+CLAUDE.md
+output/
+notebooks/
+presentation/
+
+# Web demo build / deps / test artifacts (giữ lại demo/public/data/ để deploy tĩnh)
+node_modules/
+demo/node_modules/
+demo/dist/
+demo/playwright-report/
+demo/test-results/
+
+# Cache & file tam khi test local
+.pytest_cache/
+tmp_smoke_log/
+tmp_cifar100c_parquet/
+*.tar

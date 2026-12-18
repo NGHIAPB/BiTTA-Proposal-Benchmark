@@ -170,7 +170,7 @@ class BiTTA(DNN):
                 for npp, p in m.named_parameters():
                     if npp in ['weight', 'bias'] and p.requires_grad:
                         rand = torch.rand(p.shape)
-                        mask = (rand < conf.args.restoration_factor).float().cuda()
+                        mask = (rand < conf.args.restoration_factor).float().to(device)
                         with torch.no_grad():
                             p.data = self.src_net_state[f"{nm}.{npp}"] * mask + p * (1. - mask)
 

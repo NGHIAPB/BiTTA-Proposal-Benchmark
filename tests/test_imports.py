@@ -24,6 +24,7 @@ MODULES = [
     "learner.sar",
     "learner.eata",
     "learner.bitta",
+    "learner.simatta",
 ]
 
 

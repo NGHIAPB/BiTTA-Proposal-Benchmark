@@ -165,10 +165,9 @@ class EATA(ETA):
         params, param_names = collect_params(subnet)
         ewc_optimizer = torch.optim.SGD(params, 0.001)
         fishers = {}
-        train_loss_fn = nn.CrossEntropyLoss().cuda()
+        train_loss_fn = nn.CrossEntropyLoss().to(device)
         for iter_, (images, targets, domains) in enumerate(fisher_loader, start=1):
-            if conf.args.gpu_idx is not None:
-                images = images.cuda(conf.args.gpu_idx, non_blocking=True)
+            images = images.to(device, non_blocking=True)
             outputs = subnet(images)
             _, targets = outputs.max(1)
             loss = train_loss_fn(outputs, targets)

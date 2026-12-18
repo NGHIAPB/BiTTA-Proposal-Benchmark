@@ -1,6 +1,6 @@
 # Pretrained weights
 
-Chưa có checkpoint trong các thư mục con (chỉ là scaffold, mỗi thư mục rỗng). Đường dẫn/tên file dưới đây là
+Các checkpoint pretrained đã có sẵn trong các thư mục con (ngoại trừ ImageNet-R dùng trọng số torchvision). Đường dẫn/tên file dưới đây là
 đúng những gì `scripts/run_bitta_family.sh` mong đợi.
 
 | Thư mục | Tên file cần có | Model | Ghi chú |

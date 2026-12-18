@@ -1,38 +1,38 @@
 # CIFAR-10-C
 
-Chua co du lieu trong thu muc nay (chi la scaffold).
+Dữ liệu `CIFAR-10-C` đã được chuẩn bị sẵn trong `origin/` và `corrupted/` để chạy trực tiếp. Nếu cần tải lại hoặc tạo lại từ đầu, làm theo các bước bên dưới.
 
-## Nguon du lieu goc
+## Nguồn dữ liệu gốc
 
-- Anh nhiem (CIFAR-10-C, dinh dang `.npy`, 15 corruption x 5 severity): tai tu Zenodo
-  — https://zenodo.org/record/2535967 — giai nen vao day (`dataset/CIFAR-10-C/`, cac
-  file `<corruption>.npy` + `labels.npy` nam thang o thu muc goc, chua qua xu ly).
-- Anh sach (CIFAR-10 goc, dinh dang pickle 5 `data_batch_*` + `test_batch`): tai tu
-  https://www.cs.toronto.edu/~kriz/cifar.html, giai nen vao `dataset/cifar-10-batches-py/`.
+- Ảnh nhiễu (CIFAR-10-C, định dạng `.npy`, 15 corruption x 5 severity): tải từ Zenodo
+  — https://zenodo.org/record/2535967 — giải nén vào đây (`dataset/CIFAR-10-C/`, các
+  file `<corruption>.npy` + `labels.npy` nằm thẳng ở thư mục gốc, chưa qua xử lý).
+- Ảnh sạch (CIFAR-10 gốc, định dạng pickle 5 `data_batch_*` + `test_batch`): tải từ
+  https://www.cs.toronto.edu/~kriz/cifar.html, giải nén vào `dataset/cifar-10-batches-py/`.
 
-## Xu ly ve dinh dang project dung
+## Xử lý về định dạng project dùng
 
 ```
-python src/process_cifar.py cifar-10c   # CHAY TU THU MUC GOC project (script doc dataset/CIFAR-10-C va dataset/cifar-10-batches-py theo os.getcwd())
+python src/process_cifar.py cifar-10c   # CHẠY TỪ THƯ MỤC GỐC project (script đọc dataset/CIFAR-10-C và dataset/cifar-10-batches-py theo os.getcwd())
 ```
 
-Script se doc 2 nguon tren va sinh ra cau truc thu muc ma `src/data_loader/CIFAR10Dataset.py`
-(va cac runner khac trong project) mong doi:
+Script sẽ đọc 2 nguồn trên và sinh ra cấu trúc thư mục mà `src/data_loader/CIFAR10Dataset.py`
+(và các runner khác trong project) mong đợi:
 
 ```
 CIFAR-10-C/
 ├── origin/
-│   ├── original.npy   # anh train goc (5 batch da gop)
+│   ├── original.npy   # ảnh train gốc (5 batch đã gộp)
 │   └── labels.npy
 └── corrupted/
     └── severity-<1..5>/
-        ├── <corruption>.npy   # vd gaussian_noise.npy, tung file 10000 anh
-        ├── test.npy            # anh test sach (khong bi nhiem), lap lai o moi severity
+        ├── <corruption>.npy   # vd gaussian_noise.npy, từng file 10000 ảnh
+        ├── test.npy           # ảnh test sạch (không bị nhiễu), lặp lại ở mỗi severity
         └── labels.npy
 ```
 
-## Checkpoint pretrain di kem
+## Checkpoint pretrain đi kèm
 
-Checkpoint ResNet-18 (kieu CIFAR, `--model resnet18`) huan luyen tren CIFAR-10 sach
-(`pretrained_weights/cifar10/cp_last_<seed>.pth.tar`) can duoc train rieng truoc khi chay TTA — xem
+Checkpoint ResNet-18 (kiểu CIFAR, `--model resnet18`) huấn luyện trên CIFAR-10 sạch
+(`pretrained_weights/cifar10/cp_last_<seed>.pth.tar`) cần được train riêng trước khi chạy TTA — xem
 `pretrained_weights/README.md`.

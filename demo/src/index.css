@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+:root {
+  --color-primary: #1e293b;
+  --color-secondary: #334155;
+  --color-accent: #22c55e;
+  --color-background: #0f172a;
+  --color-foreground: #f8fafc;
+  --color-card: rgba(27, 35, 54, 0.78);
+  --color-muted: #272f42;
+  --color-muted-foreground: #94a3b8;
+  --color-border: rgba(148, 163, 184, 0.2);
+  --color-destructive: #ef4444;
+}
+
+@layer base {
+  body {
+    font-family: 'Fira Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--color-background);
+    background-image:
+      radial-gradient(circle at 12% 10%, rgba(34, 197, 94, 0.08), transparent 36%),
+      radial-gradient(circle at 88% 18%, rgba(56, 189, 248, 0.08), transparent 38%),
+      radial-gradient(circle at 50% 95%, rgba(167, 139, 250, 0.06), transparent 42%);
+    min-height: 100vh;
+    color: var(--color-foreground);
+  }
+
+  .font-mono-num {
+    font-family: 'Fira Code', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.glass-card {
+  background: var(--color-card);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 30px -12px rgba(2, 6, 23, 0.65);
+}
+
+.pixel-img {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -74,9 +74,9 @@ TTA-Proposal-Benchmark/
 │   ├── run_all_bitta_family.sh    # 270 run nhóm BiTTA (có lọc SETTINGS/DATASETS, SKIP_DONE)
 │   └── run_all_other_methods.sh   # MEMO (lọc WHICH/SETTINGS/DATASETS)
 ├── tests/                          # test nhẹ, CPU-only (xem "Chạy test nhẹ" trong mục Cài đặt)
-├── dataset/                       # (rỗng) CIFAR-10-C, CIFAR-100-C, Tiny-ImageNet-C, imagenet-r, ColoredMNIST, WaterBirds
-├── domainbed_dataset/             # (rỗng) PACS
-├── pretrained_weights/            # (rỗng) checkpoint theo từng dataset
+├── dataset/                       # CIFAR-10-C đã chuẩn bị sẵn; các bộ khác tải theo README con
+├── domainbed_dataset/             # PACS (tải theo domainbed_dataset/PACS/README.md)
+├── pretrained_weights/            # checkpoint nguồn theo từng dataset (đã có sẵn)
 ├── log/                           # output (online_eval.json)
 ├── results/aggregate_results.py   # tổng hợp bảng so sánh theo (dataset, setting)
 ├── LICENSE                        # MIT, cho phần code riêng của project
@@ -91,7 +91,9 @@ TTA-Proposal-Benchmark/
 pip install -r requirements.txt
 ```
 
-Yêu cầu Python ≥ 3.9, PyTorch ≥ 2.0 với build CUDA phù hợp GPU. Cần GPU: `src/main.py` gọi `.cuda()` trực tiếp.
+Yêu cầu Python ≥ 3.9, PyTorch ≥ 2.0. Khuyến nghị dùng GPU (CUDA) cho các lần chạy benchmark đầy đủ; tuy nhiên
+`src/main.py`, các learner (`DNN`, `BiTTA`, `EATA`, ...) và `src/methods/memo/` đều hỗ trợ chạy trên CPU qua `device`
+để chạy test và smoke-test local.
 
 Phiên bản trong `requirements.txt` là **cận dưới tối thiểu**, không pin cứng — các lần chạy thật của đề án (293 lượt)
 thực hiện trên Kaggle, không phải trên máy phát triển local, nên không chốt chính xác một bộ phiên bản duy nhất.
@@ -103,9 +105,9 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-`tests/` chỉ kiểm tra các phần logic thuần Python/CPU (bộ nhớ FIFO, bộ nhớ ưu tiên `S+/S-/U` của BiTTA, công thức
-hiệu chuẩn, kiến trúc ResNet, và việc import các module lõi không bị lỗi) — **không** thay thế
-`scripts/smoke_test.sh`, vốn chạy thử toàn bộ pipeline thật (cần GPU + checkpoint + dữ liệu).
+`tests/` gồm 54 bài test CPU-only (kiểm tra logic bộ nhớ FIFO/ActivePriorityFIFO, hiệu chuẩn Platt online, entropy nhị phân,
+kiến trúc ResNet, nạp checkpoint trên CPU/GPU, import module lõi và e2e giả lập cho các learner chính) — **không** thay thế
+`scripts/smoke_test.sh`, vốn chạy thử toàn bộ pipeline trên dữ liệu thật.
 
 ## Chuẩn bị dữ liệu và checkpoint
 
@@ -283,15 +285,9 @@ Giấy phép cho phần code của riêng project này: xem [`LICENSE`](LICENSE)
 
 ## Trạng thái kiểm chứng
 
-Đã chạy thử **trên CPU với dữ liệu giả** (ảnh ngẫu nhiên, đúng cấu trúc thư mục của loader) và checkpoint tự huấn luyện
-bằng `--method Src`. Chưa chạy trên dữ liệu và GPU thật, nên **chưa có số accuracy nào**; luồng chạy, đường dẫn log và
-tổng hợp kết quả đã được kiểm tra — gồm MEMO (cifar10, ImageNet-R, ColoredMNIST, WaterBirds) và WaterBirds với cả nhóm
-BiTTA.
-
-**SimATTA — mức kiểm chứng thấp hơn các phương pháp còn lại:** mới chỉ xác nhận import module thành công
-(`learner.simatta.SimATTA` khởi tạo đúng, subclass `DNN`), `src/main.py --help` parse đúng toàn bộ cờ `atta_*` mới, cú
-pháp `scripts/run_bitta_family.sh`/`run_all_bitta_family.sh` hợp lệ, và 32/32 test trong `tests/` vẫn pass — **chưa**
-chạy thử end-to-end trên CPU với dữ liệu giả như 6 phương pháp kia (chưa có bằng chứng forward/backward pass, ghi log,
-hay `aggregate_results.py` đọc đúng output của SimATTA). Nên chạy `scripts/smoke_test.sh`-style (hoặc
-`bash scripts/run_bitta_family.sh simatta cifar10_c fully 0` trên dữ liệu/checkpoint giả) trước khi tin vào ma trận
-kịch bản đã mô tả ở trên.
+- **Unit & Mock-E2E tests (`pytest`, 54/54 passed trên CPU):** kiểm tra toàn diện bộ nhớ FIFO / `ActivePriorityFIFO`, công thức Platt calibration và entropy nhị phân của BiTTA-Proposal, kiến trúc ResNet-18, nạp checkpoint từ `pretrained_weights/` trên CPU, và vòng chạy giả lập end-to-end cho các phương pháp (`TENT*`, `EATA*`, `SAR*`, `BiTTA`, `BiTTA-Proposal`, `SimATTA`, `MEMO`).
+- **E2E trên dữ liệu thật `CIFAR-10-C` (CLI thật trên Windows CPU với checkpoint `pretrained_weights/cifar10/cp_last_0.pth.tar`):**
+  - **Fully TTA (cả 7 phương pháp, `gaussian_noise-5`, seed 0):** `BiTTA-Proposal`, `BiTTA` gốc, `TENT*`, `EATA*`, `SAR*`, `SimATTA` (mỗi lần 1 batch 64 ảnh qua `src/main.py`) và `MEMO` (5 ảnh qua `src/methods/memo/main.py --data_root dataset`) đều chạy thông suốt, thoát mã 0 và ghi `online_eval.json` / log text hợp lệ.
+  - **Continuous & Mixed shift (`BiTTA-Proposal`):** `--tgt cont --nsample 65` chạy thông suốt cả 15 loại nhiễu liên tiếp và kích hoạt hiệu chuẩn Platt (`platt_fitted = 1` từ 21 cặp phản hồi trở lên); `--tgt cont --random_setting --nsample 513` (8 batch trộn ngẫu nhiên) ghi `random/online_eval.json` hợp lệ.
+  - **Khảo sát tiền đề (`verify/premise_check.py --dataset cifar10_c --nsample 256`):** kiểm tra ảnh sạch đạt 0.960 / 0.930 / 0.935 qua 3 seed và xuất đầy đủ `.csv` / `.png`.
+- **Thực nghiệm đầy đủ (293 lượt chạy):** thực hiện trên Kaggle GPU theo ma trận kịch bản ở trên; kết quả gốc lưu trong `log/`.

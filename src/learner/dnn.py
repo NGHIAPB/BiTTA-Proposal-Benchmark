@@ -434,7 +434,7 @@ class DNN():
             else:
                 raise NotImplementedError
         else:
-            self.checkpoint = torch.load(checkpoint_path, map_location=f'cuda:{conf.args.gpu_idx}')
+            self.checkpoint = torch.load(checkpoint_path, map_location=device)
             self.net.load_state_dict(self.checkpoint, strict=True)
             self.net.to(device)
 
