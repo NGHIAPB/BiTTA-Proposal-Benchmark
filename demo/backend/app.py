@@ -11,7 +11,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from .dataset_loader import CORRUPTIONS_15, SUPPORTED_DATASETS
+from .dataset_loader import CORRUPTIONS_15, SUPPORTED_DATASETS, get_valid_domains
 from .runner import SUPPORTED_METHODS, get_checkpoint_path, get_device_info, stream_live_run
 
 app = FastAPI(title="BiTTA-Proposal Live GPU Backend", version="1.1.0")
@@ -43,6 +43,7 @@ def health():
             weights = {"0": True, "1": True, "2": True}
         datasets_info[ds_id] = {
             **meta,
+            "valid_domains": get_valid_domains(ds_id),
             "weights_available": weights,
         }
 
@@ -79,10 +80,11 @@ async def live_stream(
     corr_list = [c.strip() for c in corruptions.split(",") if c.strip()]
     method_list = [m.strip() for m in methods.split(",") if m.strip()]
 
-    if not corr_list or any(c not in CORRUPTIONS_15 for c in corr_list):
-        bad = [c for c in corr_list if c not in CORRUPTIONS_15]
+    valid_domains = get_valid_domains(dataset)
+    if not corr_list or any(c not in valid_domains for c in corr_list):
+        bad = [c for c in corr_list if c not in valid_domains]
         return StreamingResponse(
-            iter([_format_sse("error", {"message": f"Invalid corruption(s): {bad or 'empty'}"})]),
+            iter([_format_sse("error", {"message": f"Invalid domain(s) for {dataset}: {bad or 'empty'}"})]),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
         )

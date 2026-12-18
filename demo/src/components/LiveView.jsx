@@ -53,24 +53,80 @@ const SAMPLE_OPTIONS = [128, 256, 512, 1024, 2048]
 const LIVE_DATASETS = [
   {
     id: 'cifar100',
+    shortName: 'CIFAR-100-C',
     label: 'CIFAR-100-C (100 cls)',
+    group: 'benchmark',
+    shiftMode: 'corruptions',
     defaultSamples: 512,
     hparams: '32×32 · E=3 · lr=1e-4 · dropout=0.3 · MC=4 · restore=0',
     requiresCkpt: true,
+    ckptFolder: 'cifar100',
   },
   {
     id: 'tiny_imagenet',
+    shortName: 'Tiny-ImageNet-C',
     label: 'Tiny-ImageNet-C (200 cls)',
+    group: 'benchmark',
+    shiftMode: 'corruptions',
     defaultSamples: 256,
     hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01',
     requiresCkpt: true,
+    ckptFolder: 'tiny-imagenet',
   },
   {
     id: 'imagenet_c',
+    shortName: 'ImageNet-C',
     label: 'ImageNet-C (1,000 cls)',
+    group: 'benchmark',
+    shiftMode: 'corruptions',
     defaultSamples: 256,
     hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (torchvision IMAGENET1K_V1)',
     requiresCkpt: false,
+    ckptFolder: null,
+  },
+  {
+    id: 'food101',
+    shortName: 'Food-101',
+    label: 'Food-101 (101 cls)',
+    group: 'application',
+    shiftMode: 'corruptions',
+    defaultSamples: 256,
+    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (ethz/food101)',
+    requiresCkpt: true,
+    ckptFolder: 'food101',
+  },
+  {
+    id: 'gtsrb',
+    shortName: 'GTSRB',
+    label: 'GTSRB Signs (43 cls)',
+    group: 'application',
+    shiftMode: 'corruptions',
+    defaultSamples: 256,
+    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (tanganke/gtsrb)',
+    requiresCkpt: true,
+    ckptFolder: 'gtsrb',
+  },
+  {
+    id: 'resisc45',
+    shortName: 'RESISC45',
+    label: 'RESISC45 Satellite (45 cls)',
+    group: 'application',
+    shiftMode: 'corruptions',
+    defaultSamples: 256,
+    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (timm/resisc45)',
+    requiresCkpt: true,
+    ckptFolder: 'resisc45',
+  },
+  {
+    id: 'plantdoc',
+    shortName: 'PlantDoc (Natural)',
+    label: 'PlantVillage → PlantDoc (28 cls)',
+    group: 'application',
+    shiftMode: 'natural',
+    defaultSamples: 512,
+    hparams: '224×224 · Natural Lab → Field Shift · E=5 · lr=5e-5 · dropout=0.1 · MC=2',
+    requiresCkpt: true,
+    ckptFolder: 'plantvillage',
   },
 ]
 
@@ -230,6 +286,16 @@ export default function LiveView() {
     setStreamState((prev) => (prev === 'streaming' || prev === 'connecting' ? 'idle' : prev))
   }
 
+  function handleSelectDataset(ds) {
+    setDataset(ds.id)
+    setSamplesPerCorruption(ds.defaultSamples)
+    if (ds.shiftMode === 'natural') {
+      setResetPerCorruption(true)
+    } else if (selectedCorruptions.length === 0) {
+      setSelectedCorruptions(DEFAULT_CORRUPTIONS)
+    }
+  }
+
   function handleStartStream() {
     if (!normalizedUrl) {
       setStreamError('Please enter and verify a Backend URL before starting a live run.')
@@ -245,13 +311,17 @@ export default function LiveView() {
     setDoneSummary(null)
     setStreamState('connecting')
 
+    const activeDsMeta = LIVE_DATASETS.find((d) => d.id === dataset) || LIVE_DATASETS[0]
+    const isNatural = activeDsMeta.shiftMode === 'natural'
+    const domains = isNatural ? ['field_natural'] : selectedCorruptions
+
     const params = new URLSearchParams({
       dataset,
-      corruptions: selectedCorruptions.join(','),
+      corruptions: domains.join(','),
       samples_per_corruption: String(samplesPerCorruption),
       methods: 'bitta_proposal,bitta_baseline',
       seed: String(seed),
-      reset_per_corruption: String(resetPerCorruption),
+      reset_per_corruption: String(isNatural ? true : resetPerCorruption),
     })
 
     const es = new EventSource(`${normalizedUrl}/api/live/stream?${params.toString()}`)
@@ -268,6 +338,10 @@ export default function LiveView() {
       const prop = payload.metrics?.bitta_proposal
       const base = payload.metrics?.bitta_baseline
       const cMeta = ALL_CORRUPTIONS.find((c) => c.id === payload.corruption)
+      const domainName =
+        cMeta?.name || (payload.corruption === 'field_natural' ? 'Field (Natural)' : payload.corruption)
+      const domainShort =
+        cMeta?.short || (payload.corruption === 'field_natural' ? 'Field' : payload.corruption)
 
       setLatestBatch(payload)
       setStreamState('streaming')
@@ -275,8 +349,8 @@ export default function LiveView() {
         ...prev,
         {
           batch: payload.batch_idx + 1,
-          corruption: cMeta ? cMeta.name : payload.corruption,
-          corruptionShort: cMeta ? cMeta.short : payload.corruption,
+          corruption: domainName,
+          corruptionShort: domainShort,
           proposalCum: prop ? prop.cum_acc : null,
           baselineCum: base ? base.cum_acc : null,
           proposalBatch: prop ? prop.batch_acc : null,
@@ -315,12 +389,15 @@ export default function LiveView() {
     })
   }
 
+  const activeDsMeta = LIVE_DATASETS.find((d) => d.id === dataset) || LIVE_DATASETS[0]
+  const isNaturalDataset = activeDsMeta.shiftMode === 'natural'
+  const totalDomainsSelected = isNaturalDataset ? 1 : selectedCorruptions.length
   const propMetric = latestBatch?.metrics?.bitta_proposal || null
   const baseMetric = latestBatch?.metrics?.bitta_baseline || null
   const liveDelta =
     propMetric && baseMetric ? propMetric.cum_acc - baseMetric.cum_acc : null
   const totalImagesTarget =
-    meta?.total_images || selectedCorruptions.length * samplesPerCorruption
+    meta?.total_images || totalDomainsSelected * samplesPerCorruption
   const processedImages = latestBatch?.images_processed || 0
   const progressPct =
     totalImagesTarget > 0 ? Math.min(100, (processedImages / totalImagesTarget) * 100) : 0
@@ -457,82 +534,122 @@ export default function LiveView() {
         </div>
 
         {/* Dataset selector */}
-        <div className="space-y-2 border-b border-slate-700/60 pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-300">Target Dataset</span>
+        <div className="space-y-2.5 border-b border-slate-700/60 pb-3">
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-300">Benchmark &amp; Many-Class Datasets</span>
+              <div className="flex flex-wrap gap-1.5">
+                {LIVE_DATASETS.filter((d) => d.group === 'benchmark').map((ds) => {
+                  const active = dataset === ds.id
+                  return (
+                    <button
+                      key={ds.id}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => handleSelectDataset(ds)}
+                      className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                        active
+                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                          : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {ds.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-sky-300">Real-World Applications (New)</span>
+              <div className="flex flex-wrap gap-1.5">
+                {LIVE_DATASETS.filter((d) => d.group === 'application').map((ds) => {
+                  const active = dataset === ds.id
+                  return (
+                    <button
+                      key={ds.id}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => handleSelectDataset(ds)}
+                      className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                        active
+                          ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                          : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {ds.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span className="font-mono-num">{activeDsMeta.hparams}</span>
+            <span
+              className={`rounded-full px-2 py-0.5 font-medium ${
+                !activeDsMeta.requiresCkpt
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {!activeDsMeta.requiresCkpt
+                ? 'No checkpoint needed'
+                : healthStatus.data?.datasets?.[dataset]?.weights_available?.[String(seed)] === true
+                ? `Seed ${seed} checkpoint ready`
+                : `Requires ${activeDsMeta.ckptFolder}/cp_last_${seed}.pth.tar on backend`}
+            </span>
+          </div>
+        </div>
+
+        {/* Corruption pills OR Natural Field Shift info */}
+        {isNaturalDataset ? (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-emerald-200">
+                Natural Domain Shift: PlantVillage (Lab) → PlantDoc (Field, 28 matched classes)
+              </div>
+              <span className="font-mono-num text-emerald-300">
+                Total stream: {samplesPerCorruption.toLocaleString()} real field imgs
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-300">
+              No synthetic corruptions applied — evaluates real-world lighting, cluttered leaf backgrounds, and camera angle shift from <code className="text-emerald-300">Project-AgML/plant_doc_classification</code>.
+            </p>
+          </div>
+        ) : (
+          <div>
+            <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
+              <span>
+                {activeDsMeta.shortName} Corruptions ({selectedCorruptions.length}/15 selected)
+              </span>
+              <span className="font-mono-num text-slate-300">
+                Total stream: {(selectedCorruptions.length * samplesPerCorruption).toLocaleString()} imgs
+              </span>
+            </div>
             <div className="flex flex-wrap gap-1.5">
-              {LIVE_DATASETS.map((ds) => {
-                const active = dataset === ds.id
+              {ALL_CORRUPTIONS.map((c) => {
+                const active = selectedCorruptions.includes(c.id)
                 return (
                   <button
-                    key={ds.id}
+                    key={c.id}
                     type="button"
                     disabled={isRunning}
-                    onClick={() => {
-                      setDataset(ds.id)
-                      setSamplesPerCorruption(ds.defaultSamples)
-                    }}
-                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                    onClick={() => toggleCorruption(c.id)}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
                       active
-                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
-                        : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-700/70 bg-slate-900/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
                     }`}
                   >
-                    {ds.label}
+                    {c.name}
                   </button>
                 )
               })}
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span className="font-mono-num">
-              {LIVE_DATASETS.find((d) => d.id === dataset)?.hparams}
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 font-medium ${
-                dataset === 'imagenet_c'
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'bg-slate-800 text-slate-300'
-              }`}
-            >
-              {dataset === 'imagenet_c'
-                ? 'No checkpoint needed'
-                : healthStatus.data?.datasets?.[dataset]?.weights_available?.[String(seed)] === true
-                ? `Seed ${seed} checkpoint ready`
-                : `Requires cp_last_${seed}.pth.tar on backend`}
-            </span>
-          </div>
-        </div>
-
-        {/* Corruption pills */}
-        <div>
-          <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
-            <span>CIFAR-100-C Corruptions ({selectedCorruptions.length}/15 selected)</span>
-            <span className="font-mono-num text-slate-300">
-              Total stream: {(selectedCorruptions.length * samplesPerCorruption).toLocaleString()} imgs
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {ALL_CORRUPTIONS.map((c) => {
-              const active = selectedCorruptions.includes(c.id)
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  disabled={isRunning}
-                  onClick={() => toggleCorruption(c.id)}
-                  className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
-                    active
-                      ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                      : 'border-slate-700/70 bg-slate-900/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
-                  }`}
-                >
-                  {c.name}
-                </button>
-              )
-            })}
-          </div>
-        </div>
+        )}
 
         {/* Parameters row + Start/Stop */}
         <div className="flex flex-col gap-3 border-t border-slate-700/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
@@ -556,9 +673,9 @@ export default function LiveView() {
             <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
               <button
                 type="button"
-                disabled={isRunning}
+                disabled={isRunning || isNaturalDataset}
                 onClick={() => setResetPerCorruption(false)}
-                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 ${
                   !resetPerCorruption ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
                 }`}
               >

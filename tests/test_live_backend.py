@@ -38,9 +38,19 @@ def test_health_endpoint():
     assert isinstance(body["weights_available"], dict)
     assert len(body["supported_corruptions"]) == 15
     assert set(body["supported_methods"]) == {"bitta_proposal", "bitta_baseline"}
-    assert set(body["datasets"].keys()) == {"cifar100", "tiny_imagenet", "imagenet_c"}
+    assert set(body["datasets"].keys()) == {
+        "cifar100",
+        "tiny_imagenet",
+        "imagenet_c",
+        "food101",
+        "gtsrb",
+        "resisc45",
+        "plantdoc",
+    }
     assert body["datasets"]["imagenet_c"]["num_classes"] == 1000
     assert body["datasets"]["imagenet_c"]["requires_checkpoint"] is False
+    assert body["datasets"]["plantdoc"]["num_classes"] == 28
+    assert body["datasets"]["plantdoc"]["valid_domains"] == ["field_natural"]
 
 
 def test_live_stream_sse_real_bitta():
@@ -220,3 +230,89 @@ def test_imagenet_c_parquet_loader_stratified_and_cached(tmp_path, monkeypatch):
     assert download_calls["count"] == 1
     assert np.array_equal(imgs1, imgs2)
     assert np.array_equal(lbls1, lbls2)
+
+
+def test_corruptions_all_15_valid():
+    from demo.backend.corruptions import apply_corruption
+    from demo.backend.dataset_loader import CORRUPTIONS_15
+
+    rng = np.random.default_rng(0)
+    sample = rng.integers(0, 256, size=(224, 224, 3), dtype=np.uint8)
+    for c in CORRUPTIONS_15:
+        out = apply_corruption(sample, c, np.random.default_rng(42))
+        assert out.shape == (224, 224, 3)
+        assert out.dtype == np.uint8
+
+
+def test_live_stream_sse_plantdoc_natural_shift(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    import torch
+    import torch.nn as nn
+
+    repo_root = Path(__file__).resolve().parents[1]
+    src_dir = repo_root / "src"
+    if str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+
+    from models.ResNet import ResNetDropout18
+    import demo.backend.runner as runner_mod
+
+    net = ResNetDropout18()
+    net.fc = nn.Linear(net.fc.in_features, 28)
+    ckpt_path = tmp_path / "cp_last_0.pth.tar"
+    torch.save({k: v.detach().cpu() for k, v in net.state_dict().items()}, ckpt_path)
+
+    orig_get_ckpt = runner_mod.get_checkpoint_path
+
+    def fake_get_ckpt(dataset: str, seed: int):
+        if dataset == "plantdoc":
+            return ckpt_path
+        return orig_get_ckpt(dataset, seed)
+
+    def fake_plantdoc_loader(corruption: str, n_samples: int, seed: int):
+        assert corruption == "field_natural"
+        rng = np.random.default_rng(seed + 789)
+        imgs = rng.integers(0, 256, size=(n_samples, 224, 224, 3), dtype=np.uint8)
+        labels = rng.integers(0, 28, size=(n_samples,), dtype=np.int64)
+        return imgs, labels
+
+    monkeypatch.setattr(runner_mod, "get_checkpoint_path", fake_get_ckpt)
+    backend_app.TEST_DATA_LOADER_FN = fake_plantdoc_loader
+    backend_app.TEST_OVERRIDE_EPOCHS = 1
+    try:
+        client = TestClient(backend_app.app)
+        with client.stream(
+            "GET",
+            "/api/live/stream",
+            params={
+                "dataset": "plantdoc",
+                "corruptions": "field_natural",
+                "samples_per_corruption": 64,
+                "methods": "bitta_proposal,bitta_baseline",
+                "seed": 0,
+                "reset_per_corruption": "true",
+            },
+        ) as res:
+            assert res.status_code == 200
+            raw_text = "".join(res.iter_text())
+    finally:
+        backend_app.TEST_DATA_LOADER_FN = None
+        backend_app.TEST_OVERRIDE_EPOCHS = None
+
+    events = _parse_sse_events(raw_text)
+    assert [e[0] for e in events] == ["meta", "batch", "done"]
+    meta = events[0][1]
+    assert meta["dataset"] == "plantdoc"
+    assert meta["num_classes"] == 28
+    assert meta["setting"] == "Fully TTA"
+    assert meta["corruptions"] == ["field_natural"]
+    batch_payload = events[1][1]
+    assert batch_payload["corruption"] == "field_natural"
+    for mid in ("bitta_proposal", "bitta_baseline"):
+        qs = batch_payload["queried_samples"][mid]
+        assert len(qs) == 3
+        for q in qs:
+            assert 0 <= q["gt_idx"] < 28
+            assert isinstance(q["gt_name"], str) and len(q["gt_name"]) > 0

@@ -494,12 +494,88 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     await expect(page.getByLabel('Samples / Corruption')).toHaveValue('256')
 
     await page.getByRole('button', { name: 'Start Live Run' }).click()
-    expect(capturedStreamUrl).toContain('dataset=imagenet_c')
 
     await expect(page.getByText('31.25%', { exact: true })).toBeVisible()
+    expect(capturedStreamUrl).toContain('dataset=imagenet_c')
     await expect(page.getByText('28.13%', { exact: true })).toBeVisible()
     await expect(page.getByText('+3.12%')).toBeVisible()
     await expect(page.getByText('sports car').first()).toBeVisible()
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
+
+  test('10. Live GPU Stream renders 4 new Application datasets & Natural Shift PlantDoc mode', async ({
+    page,
+  }) => {
+    const consoleErrors = []
+    const pageErrors = []
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message)
+    })
+
+    let capturedStreamUrl = ''
+    await page.route('**/api/live/stream*', async (route) => {
+      capturedStreamUrl = route.request().url()
+      const sseBody = [
+        `event: meta\ndata: ${JSON.stringify({
+          device: 'cuda:0 (Tesla T4)',
+          cuda_available: true,
+          gpu_name: 'Tesla T4',
+          dataset: 'plantdoc',
+          dataset_name: 'PlantVillage → PlantDoc (Natural Field Shift)',
+          num_classes: 28,
+          img_size: 224,
+          seed: 0,
+          reset_per_corruption: true,
+          setting: 'Fully TTA',
+          corruptions: ['field_natural'],
+          methods: ['bitta_proposal', 'bitta_baseline'],
+          samples_per_corruption: 512,
+          batches_per_corruption: 8,
+          total_batches: 8,
+          total_images: 512,
+          batch_size: 64,
+        })}`,
+        `event: done\ndata: ${JSON.stringify({
+          total_batches: 0,
+          total_images: 0,
+          elapsed_s: 0.1,
+          final_cum_acc: { bitta_proposal: 0.0, bitta_baseline: 0.0 },
+        })}`,
+        '',
+      ].join('\n\n')
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' },
+        body: sseBody,
+      })
+    })
+
+    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.getByRole('button', { name: /Live GPU Stream/i }).click()
+
+    await expect(page.getByRole('button', { name: 'Food-101 (101 cls)' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'GTSRB Signs (43 cls)' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'RESISC45 Satellite (45 cls)' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'PlantVillage → PlantDoc (28 cls)' })).toBeVisible()
+
+    await page.getByRole('button', { name: 'PlantVillage → PlantDoc (28 cls)' }).click()
+    await expect(
+      page.getByText('Natural Domain Shift: PlantVillage (Lab) → PlantDoc (Field, 28 matched classes)')
+    ).toBeVisible()
+
+    await page.getByLabel('Backend URL').fill('http://127.0.0.1:8000')
+    await page.getByRole('button', { name: 'Start Live Run' }).click()
+
+    await expect(page.getByText('Completed in 0.1s')).toBeVisible()
+    expect(capturedStreamUrl).toContain('dataset=plantdoc')
+    expect(capturedStreamUrl).toContain('corruptions=field_natural')
+    expect(capturedStreamUrl).toContain('reset_per_corruption=true')
 
     expect(consoleErrors).toEqual([])
     expect(pageErrors).toEqual([])

@@ -21,9 +21,9 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .dataset_loader import (
-    CORRUPTIONS_15,
     SUPPORTED_DATASETS,
     get_class_names,
+    get_valid_domains,
     load_corruption_samples,
 )
 
@@ -74,6 +74,14 @@ def get_checkpoint_path(dataset: str, seed: int) -> Path | None:
         return REPO_ROOT / "pretrained_weights" / "cifar100" / f"cp_last_{seed}.pth.tar"
     if dataset == "tiny_imagenet":
         return REPO_ROOT / "pretrained_weights" / "tiny-imagenet" / f"cp_last_{seed}.pth.tar"
+    if dataset == "food101":
+        return REPO_ROOT / "pretrained_weights" / "food101" / f"cp_last_{seed}.pth.tar"
+    if dataset == "gtsrb":
+        return REPO_ROOT / "pretrained_weights" / "gtsrb" / f"cp_last_{seed}.pth.tar"
+    if dataset == "resisc45":
+        return REPO_ROOT / "pretrained_weights" / "resisc45" / f"cp_last_{seed}.pth.tar"
+    if dataset == "plantdoc":
+        return REPO_ROOT / "pretrained_weights" / "plantvillage" / f"cp_last_{seed}.pth.tar"
     if dataset == "imagenet_c":
         return None
     raise ValueError(f"Unsupported dataset: {dataset}")
@@ -108,6 +116,17 @@ def _build_method_args(dataset: str, method_id: str, seed: int):
         n_dropouts = "2"
         restoration_factor = "0.01"
         base_opt = copy.deepcopy(conf.TINYIMAGENET_C)
+    elif dataset in ("food101", "gtsrb", "resisc45", "plantdoc"):
+        src_dataset = "tiny-imagenet"
+        model_name = "resnet18_pretrained"
+        epoch = "5"
+        lr = "0.00005"
+        dropout_rate = "0.1"
+        n_dropouts = "2"
+        restoration_factor = "0.01"
+        base_opt = copy.deepcopy(conf.TINYIMAGENET_C)
+        base_opt["num_class"] = SUPPORTED_DATASETS[dataset]["num_classes"]
+        base_opt["img_size"] = 224
     else:  # imagenet_c
         src_dataset = "imagenet"
         model_name = "resnet18_pretrained"
@@ -233,9 +252,10 @@ def stream_live_run(
         yield ("error", {"message": "At least one corruption must be selected."})
         return
 
+    valid_domains = get_valid_domains(dataset)
     for c in corruptions:
-        if c not in CORRUPTIONS_15:
-            yield ("error", {"message": f"Unsupported corruption: {c}"})
+        if c not in valid_domains:
+            yield ("error", {"message": f"Unsupported domain '{c}' for dataset '{dataset}'."})
             return
 
     selected_methods = list(methods) if methods else list(SUPPORTED_METHODS)
@@ -283,12 +303,18 @@ def stream_live_run(
             rt.install_query_hook()
             runtimes[mid] = rt
 
+        ds_display_name = (
+            f"{ds_meta['name']} (Natural Field Shift)"
+            if ds_meta.get("shift_mode") == "natural"
+            else f"{ds_meta['name']} (Severity 5)"
+        )
+
         yield (
             "meta",
             {
                 **dev_info,
                 "dataset": dataset,
-                "dataset_name": f"{ds_meta['name']} (Severity 5)",
+                "dataset_name": ds_display_name,
                 "num_classes": ds_meta["num_classes"],
                 "img_size": ds_meta["img_size"],
                 "seed": int(seed),

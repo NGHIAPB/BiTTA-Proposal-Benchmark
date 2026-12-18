@@ -13,6 +13,8 @@ import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from PIL import Image
 
+from .corruptions import apply_corruption
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_DIR = Path(__file__).resolve().parent
 DEFAULT_CACHE_DIR = BACKEND_DIR / "cache"
@@ -23,6 +25,39 @@ LOCAL_TINY_DIR = REPO_ROOT / "dataset" / "Tiny-ImageNet-C"
 HF_CIFAR100_REPO = "WNJXYK/TTA-CIFAR-100-C"
 HF_TINY_REPO = "ifm23/TinyImageNet-C"
 HF_IMAGENET_C_DATASET = "WNJXYK/TTA-ImageNet-C"
+
+NATURAL_DOMAIN_ID = "field_natural"
+
+PLANTDOC_CLASS_MAPPING: list[tuple[str, str]] = [
+    ("Apple Scab Leaf", "Apple___Apple_scab"),
+    ("Apple leaf", "Apple___healthy"),
+    ("Apple rust leaf", "Apple___Cedar_apple_rust"),
+    ("Bell_pepper leaf", "Pepper,_bell___healthy"),
+    ("Bell_pepper leaf spot", "Pepper,_bell___Bacterial_spot"),
+    ("Blueberry leaf", "Blueberry___healthy"),
+    ("Cherry leaf", "Cherry_(including_sour)___healthy"),
+    ("Corn Gray leaf spot", "Corn_(maize)___Cercospora_leaf_spot Gray_leaf_spot"),
+    ("Corn leaf blight", "Corn_(maize)___Northern_Leaf_Blight"),
+    ("Corn rust leaf", "Corn_(maize)___Common_rust_"),
+    ("Peach leaf", "Peach___healthy"),
+    ("Potato leaf early blight", "Potato___Early_blight"),
+    ("Potato leaf late blight", "Potato___Late_blight"),
+    ("Raspberry leaf", "Raspberry___healthy"),
+    ("Soyabean leaf", "Soybean___healthy"),
+    ("Squash Powdery mildew leaf", "Squash___Powdery_mildew"),
+    ("Strawberry leaf", "Strawberry___healthy"),
+    ("Tomato Early blight leaf", "Tomato___Early_blight"),
+    ("Tomato Septoria leaf spot", "Tomato___Septoria_leaf_spot"),
+    ("Tomato leaf", "Tomato___healthy"),
+    ("Tomato leaf bacterial spot", "Tomato___Bacterial_spot"),
+    ("Tomato leaf late blight", "Tomato___Late_blight"),
+    ("Tomato leaf mosaic virus", "Tomato___Tomato_mosaic_virus"),
+    ("Tomato leaf yellow virus", "Tomato___Tomato_Yellow_Leaf_Curl_Virus"),
+    ("Tomato mold leaf", "Tomato___Leaf_Mold"),
+    ("Tomato two spotted spider mites leaf", "Tomato___Spider_mites Two-spotted_spider_mite"),
+    ("grape leaf", "Grape___healthy"),
+    ("grape leaf black rot", "Grape___Black_rot"),
+]
 
 CORRUPTIONS_15 = [
     "gaussian_noise",
@@ -50,6 +85,8 @@ SUPPORTED_DATASETS = {
         "img_size": 32,
         "default_samples": 512,
         "requires_checkpoint": True,
+        "shift_mode": "corruptions",
+        "category": "benchmark",
     },
     "tiny_imagenet": {
         "id": "tiny_imagenet",
@@ -58,6 +95,8 @@ SUPPORTED_DATASETS = {
         "img_size": 224,
         "default_samples": 256,
         "requires_checkpoint": True,
+        "shift_mode": "corruptions",
+        "category": "benchmark",
     },
     "imagenet_c": {
         "id": "imagenet_c",
@@ -66,8 +105,63 @@ SUPPORTED_DATASETS = {
         "img_size": 224,
         "default_samples": 256,
         "requires_checkpoint": False,
+        "shift_mode": "corruptions",
+        "category": "benchmark",
+    },
+    "food101": {
+        "id": "food101",
+        "name": "Food-101",
+        "num_classes": 101,
+        "img_size": 224,
+        "default_samples": 256,
+        "requires_checkpoint": True,
+        "shift_mode": "corruptions",
+        "category": "application",
+        "hf_repo": "ethz/food101",
+    },
+    "gtsrb": {
+        "id": "gtsrb",
+        "name": "GTSRB Traffic Signs",
+        "num_classes": 43,
+        "img_size": 224,
+        "default_samples": 256,
+        "requires_checkpoint": True,
+        "shift_mode": "corruptions",
+        "category": "application",
+        "hf_repo": "tanganke/gtsrb",
+    },
+    "resisc45": {
+        "id": "resisc45",
+        "name": "NWPU-RESISC45 Satellite",
+        "num_classes": 45,
+        "img_size": 224,
+        "default_samples": 256,
+        "requires_checkpoint": True,
+        "shift_mode": "corruptions",
+        "category": "application",
+        "hf_repo": "timm/resisc45",
+    },
+    "plantdoc": {
+        "id": "plantdoc",
+        "name": "PlantVillage → PlantDoc",
+        "num_classes": 28,
+        "img_size": 224,
+        "default_samples": 512,
+        "requires_checkpoint": True,
+        "shift_mode": "natural",
+        "category": "application",
+        "hf_repo": "Project-AgML/plant_doc_classification",
     },
 }
+
+
+def get_valid_domains(dataset: str) -> list[str]:
+    meta = SUPPORTED_DATASETS.get(dataset)
+    if meta is None:
+        raise ValueError(f"Unsupported dataset: {dataset}")
+    if meta.get("shift_mode") == "natural":
+        return [NATURAL_DOMAIN_ID]
+    return list(CORRUPTIONS_15)
 
 
 def get_class_names(dataset: str) -> list[str]:
@@ -90,6 +184,32 @@ def get_class_names(dataset: str) -> list[str]:
     if dataset == "imagenet_c":
         from torchvision.models import ResNet18_Weights
         return list(ResNet18_Weights.IMAGENET1K_V1.meta["categories"])
+
+    if dataset == "plantdoc":
+        return [pd_name for pd_name, _ in PLANTDOC_CLASS_MAPPING]
+
+    if dataset in ("food101", "gtsrb", "resisc45"):
+        meta = SUPPORTED_DATASETS[dataset]
+        cls_cache = DEFAULT_CACHE_DIR / f"{dataset}_classes.json"
+        if cls_cache.exists():
+            try:
+                cached = json.loads(cls_cache.read_text(encoding="utf-8"))
+                if len(cached) == meta["num_classes"]:
+                    return list(cached)
+            except Exception:
+                pass
+        try:
+            from datasets import load_dataset_builder
+
+            builder = load_dataset_builder(meta["hf_repo"])
+            names = list(builder.info.features["label"].names)
+            if len(names) == meta["num_classes"]:
+                cls_cache.parent.mkdir(parents=True, exist_ok=True)
+                cls_cache.write_text(json.dumps(names), encoding="utf-8")
+                return names
+        except Exception:
+            pass
+        return [f"class_{i}" for i in range(meta["num_classes"])]
 
     raise ValueError(f"Unsupported dataset: {dataset}")
 
@@ -337,6 +457,65 @@ def load_imagenet_c_corruption(
     return imgs, labels
 
 
+def _load_hf_app_dataset_corruption(
+    dataset: str,
+    hf_repo: str,
+    split: str,
+    corruption: str,
+    n_samples: int,
+    seed: int = 0,
+    shuffle: bool = True,
+    cache_dir: Path | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    valid_domains = get_valid_domains(dataset)
+    if corruption not in valid_domains:
+        raise ValueError(f"Unsupported domain '{corruption}' for dataset '{dataset}'.")
+
+    resolved_cache = (cache_dir if cache_dir is not None else DEFAULT_CACHE_DIR) / dataset
+    resolved_cache.mkdir(parents=True, exist_ok=True)
+    take_req = max(1, int(n_samples))
+
+    cached_npz = resolved_cache / f"{corruption}_n{take_req}_seed{seed}.npz"
+    if cached_npz.exists():
+        with np.load(cached_npz) as z:
+            return z["images"].astype(np.uint8), z["labels"].astype(np.int64)
+
+    from datasets import load_dataset
+
+    ds = load_dataset(hf_repo, split=split)
+    total = len(ds)
+    take = min(take_req, total)
+
+    if shuffle:
+        indices = np.random.default_rng(int(seed)).permutation(total)[:take].tolist()
+    else:
+        indices = list(range(take))
+
+    is_natural = corruption == NATURAL_DOMAIN_ID
+    corr_rng = np.random.default_rng(int(seed) + 10007)
+
+    imgs_list: list[np.ndarray] = []
+    labels_list: list[int] = []
+    for idx in indices:
+        row = ds[int(idx)]
+        img_obj = row["image"]
+        if not isinstance(img_obj, Image.Image):
+            img_obj = Image.open(io.BytesIO(img_obj["bytes"] if isinstance(img_obj, dict) else img_obj))
+        pil_img = img_obj.convert("RGB")
+        if pil_img.size != (224, 224):
+            pil_img = pil_img.resize((224, 224), Image.BILINEAR)
+        arr = np.asarray(pil_img, dtype=np.uint8)
+        if not is_natural:
+            arr = apply_corruption(arr, corruption, corr_rng)
+        imgs_list.append(arr)
+        labels_list.append(int(row["label"]))
+
+    imgs = np.stack(imgs_list, axis=0)
+    labels = np.asarray(labels_list, dtype=np.int64)
+    np.savez(cached_npz, images=imgs, labels=labels)
+    return imgs, labels
+
+
 def load_corruption_samples(
     dataset: str,
     corruption: str,
@@ -351,4 +530,20 @@ def load_corruption_samples(
         return load_tiny_imagenet_c_corruption(corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir)
     if dataset == "imagenet_c":
         return load_imagenet_c_corruption(corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir)
+    if dataset == "food101":
+        return _load_hf_app_dataset_corruption(
+            "food101", "ethz/food101", "validation", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
+        )
+    if dataset == "gtsrb":
+        return _load_hf_app_dataset_corruption(
+            "gtsrb", "tanganke/gtsrb", "test", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
+        )
+    if dataset == "resisc45":
+        return _load_hf_app_dataset_corruption(
+            "resisc45", "timm/resisc45", "test", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
+        )
+    if dataset == "plantdoc":
+        return _load_hf_app_dataset_corruption(
+            "plantdoc", "Project-AgML/plant_doc_classification", "train", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
+        )
     raise ValueError(f"Unsupported dataset: {dataset}")
