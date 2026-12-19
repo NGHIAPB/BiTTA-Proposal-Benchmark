@@ -323,9 +323,9 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     await page.getByRole('button', { name: 'Fast 512 imgs' }).click()
     await page.getByRole('button', { name: 'Start Live Run' }).click()
 
-    await expect(page.getByText('68.75%')).toBeVisible()
-    await expect(page.getByText('64.06%')).toBeVisible()
-    await expect(page.getByText('+4.69%')).toBeVisible()
+    await expect(page.getByText('68.75%').first()).toBeVisible()
+    await expect(page.getByText('64.06%').first()).toBeVisible()
+    await expect(page.getByText('+4.69%').first()).toBeVisible()
     await expect(page.getByText('a=1.425 · b=-0.312')).toBeVisible()
     await expect(page.getByText('Active', { exact: true })).toBeVisible()
     await expect(page.getByText('Completed in 1.2s')).toBeVisible()
@@ -496,10 +496,10 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
 
     await page.getByRole('button', { name: 'Start Live Run' }).click()
 
-    await expect(page.getByText('31.25%', { exact: true })).toBeVisible()
+    await expect(page.getByText('31.25%', { exact: true }).first()).toBeVisible()
     expect(capturedStreamUrl).toContain('dataset=imagenet_c')
-    await expect(page.getByText('28.13%', { exact: true })).toBeVisible()
-    await expect(page.getByText('+3.12%')).toBeVisible()
+    await expect(page.getByText('28.13%', { exact: true }).first()).toBeVisible()
+    await expect(page.getByText('+3.12%').first()).toBeVisible()
     await expect(page.getByText('sports car').first()).toBeVisible()
 
     expect(consoleErrors).toEqual([])
@@ -644,6 +644,221 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     await expect(page.getByLabel('Backend URL')).toHaveValue('https://auto-demo.trycloudflare.com')
     await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
     expect(page.url()).not.toContain('gist=')
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
+
+  test('12. Live Log Terminal Drawer and Multi-Run Summary Export work end-to-end', async ({
+    page,
+  }) => {
+    const consoleErrors = []
+    const pageErrors = []
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message)
+    })
+
+    const samplePng =
+      'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
+    const makeSamples = (flags) =>
+      flags.map((ok, i) => ({
+        img_b64: samplePng,
+        gt_idx: i,
+        gt_name: `class_${i}`,
+        pred_idx: ok ? i : i + 1,
+        pred_name: ok ? `class_${i}` : `wrong_${i}`,
+        is_correct: ok,
+      }))
+
+    await page.route('**/api/health', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          status: 'ok',
+          device: 'cuda:0 (NVIDIA L4)',
+          cuda_available: true,
+          gpu_name: 'NVIDIA L4',
+          weights_available: { '0': true, '1': true, '2': true },
+          supported_corruptions: ['gaussian_noise', 'snow'],
+          supported_methods: ['bitta_proposal', 'bitta_baseline'],
+        }),
+      })
+    })
+
+    const sseBody = [
+      `event: log\ndata: ${JSON.stringify({
+        ts: '2026-12-19T08:00:00Z',
+        level: 'info',
+        phase: 'init',
+        message: 'Initializing live run: dataset=CIFAR-100-C | seed=0',
+      })}`,
+      `event: log\ndata: ${JSON.stringify({
+        ts: '2026-12-19T08:00:01Z',
+        level: 'load',
+        phase: 'model',
+        message: 'Loading model for bitta_proposal (cp_last_0.pth.tar)...',
+      })}`,
+      `event: meta\ndata: ${JSON.stringify({
+        device: 'cuda:0 (NVIDIA L4)',
+        cuda_available: true,
+        gpu_name: 'NVIDIA L4',
+        dataset: 'cifar100',
+        dataset_name: 'CIFAR-100-C (Severity 5)',
+        seed: 0,
+        reset_per_corruption: false,
+        setting: 'Continuous Shift',
+        corruptions: ['gaussian_noise', 'snow'],
+        methods: ['bitta_proposal', 'bitta_baseline'],
+        samples_per_corruption: 64,
+        batches_per_corruption: 1,
+        total_batches: 2,
+        total_images: 128,
+        batch_size: 64,
+      })}`,
+      `event: log\ndata: ${JSON.stringify({
+        ts: '2026-12-19T08:00:02Z',
+        level: 'load',
+        phase: 'data',
+        message: 'Loading domain 1/2: gaussian_noise (64 samples)...',
+      })}`,
+      `event: batch\ndata: ${JSON.stringify({
+        batch_idx: 0,
+        local_batch_idx: 0,
+        total_batches: 2,
+        corruption: 'gaussian_noise',
+        corruption_idx: 0,
+        images_processed: 64,
+        total_images: 128,
+        batch_time_ms: 210.0,
+        elapsed_s: 0.25,
+        metrics: {
+          bitta_proposal: {
+            cum_acc: 64.06,
+            batch_acc: 64.06,
+            num_correct_mem: 2,
+            num_wrong_mem: 1,
+            platt_a: 1.0,
+            platt_b: 0.0,
+            platt_fitted: false,
+            platt_n_pairs: 3,
+            sel_mean_conf: 0.32,
+          },
+          bitta_baseline: {
+            cum_acc: 60.94,
+            batch_acc: 60.94,
+            num_correct_mem: 1,
+            num_wrong_mem: 2,
+            platt_a: null,
+            platt_b: null,
+            platt_fitted: null,
+            platt_n_pairs: null,
+            sel_mean_conf: null,
+          },
+        },
+        queried_samples: {
+          bitta_proposal: makeSamples([true, false, true]),
+          bitta_baseline: makeSamples([false, false, true]),
+        },
+      })}`,
+      `event: batch\ndata: ${JSON.stringify({
+        batch_idx: 1,
+        local_batch_idx: 0,
+        total_batches: 2,
+        corruption: 'snow',
+        corruption_idx: 1,
+        images_processed: 128,
+        total_images: 128,
+        batch_time_ms: 195.0,
+        elapsed_s: 0.5,
+        metrics: {
+          bitta_proposal: {
+            cum_acc: 70.31,
+            batch_acc: 76.56,
+            num_correct_mem: 4,
+            num_wrong_mem: 2,
+            platt_a: 1.35,
+            platt_b: -0.22,
+            platt_fitted: true,
+            platt_n_pairs: 21,
+            sel_mean_conf: 0.49,
+          },
+          bitta_baseline: {
+            cum_acc: 65.63,
+            batch_acc: 70.31,
+            num_correct_mem: 2,
+            num_wrong_mem: 4,
+            platt_a: null,
+            platt_b: null,
+            platt_fitted: null,
+            platt_n_pairs: null,
+            sel_mean_conf: null,
+          },
+        },
+        queried_samples: {
+          bitta_proposal: makeSamples([true, true, false]),
+          bitta_baseline: makeSamples([false, true, false]),
+        },
+      })}`,
+      `event: log\ndata: ${JSON.stringify({
+        ts: '2026-12-19T08:00:03Z',
+        level: 'ok',
+        phase: 'done',
+        message: 'Run completed in 0.50s (128 imgs) | Proposal=70.31% | Orig=65.63%',
+      })}`,
+      `event: done\ndata: ${JSON.stringify({
+        total_batches: 2,
+        total_images: 128,
+        elapsed_s: 0.5,
+        final_cum_acc: { bitta_proposal: 70.31, bitta_baseline: 65.63 },
+      })}`,
+      '',
+    ].join('\n\n')
+
+    await page.route('**/api/live/stream*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' },
+        body: sseBody,
+      })
+    })
+
+    await page.goto('/?tab=live&backend=http://127.0.0.1:8000', { waitUntil: 'networkidle' })
+    await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
+
+    // Trigger live run
+    await page.getByRole('button', { name: 'Start Live Run' }).click()
+    await expect(page.getByText('Completed in 0.5s')).toBeVisible()
+
+    // Open docked bottom terminal drawer and inspect backend + client logs
+    await page.getByTestId('live-log-toggle').click()
+    const drawer = page.getByTestId('live-terminal-drawer')
+    await expect(drawer).toBeVisible()
+    await expect(drawer.getByText(/Initializing live run: dataset=CIFAR-100-C/)).toBeVisible()
+    await expect(drawer.getByText(/Loading model for bitta_proposal/)).toBeVisible()
+    await expect(drawer.getByText(/Run completed in 0.50s/)).toBeVisible()
+    await expect(drawer.getByText(/Connected: NVIDIA L4/)).toBeVisible()
+
+    // Copy, Clear, and Close controls work cleanly
+    await drawer.getByRole('button', { name: 'Copy' }).click()
+    await drawer.getByRole('button', { name: 'Clear' }).click()
+    await expect(drawer.getByText(/No pipeline logs yet/)).toBeVisible()
+    await drawer.getByRole('button', { name: 'Close terminal' }).click()
+    await expect(drawer).toBeHidden()
+
+    // Multi-Run Overview & Per-Domain Breakdown + Export buttons
+    const summary = page.getByTestId('live-results-summary')
+    await expect(summary).toBeVisible()
+    await expect(summary.getByText('CIFAR-100-C (Severity 5)').first()).toBeVisible()
+    await expect(summary.getByText('Gaussian Noise')).toBeVisible()
+    await expect(summary.getByText('Snow')).toBeVisible()
+    await expect(summary.getByRole('button', { name: 'Export Run CSV' })).toBeVisible()
+    await expect(summary.getByRole('button', { name: 'Export Run JSON' })).toBeVisible()
 
     expect(consoleErrors).toEqual([])
     expect(pageErrors).toEqual([])

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Generator
 from unittest.mock import patch
@@ -36,6 +37,17 @@ SUPPORTED_METHODS = ("bitta_proposal", "bitta_baseline")
 BATCH_SIZE = 64
 
 _RUN_LOCK = threading.Lock()
+
+
+def _make_log(level: str, phase: str, message: str, **extra) -> tuple[str, dict]:
+    payload = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "level": level,
+        "phase": phase,
+        "message": message,
+        **extra,
+    }
+    return ("log", payload)
 
 
 def _seed_rngs(seed: int) -> None:
@@ -282,6 +294,17 @@ def stream_live_run(
 
     tmp_dirs: list[tempfile.TemporaryDirectory] = []
     try:
+        setting_label = "Fully TTA" if reset_per_corruption else "Continuous Shift"
+        yield _make_log(
+            "info",
+            "init",
+            f"Initializing live run: dataset={ds_meta['name']} | setting={setting_label} | seed={seed} | "
+            f"domains={len(corruptions)} | samples/domain={n_samples} | total_batches={total_batches}",
+            dataset=dataset,
+            seed=int(seed),
+            total_batches=total_batches,
+        )
+
         first_args = _build_method_args(dataset, selected_methods[0], seed)
         if override_epochs is not None:
             first_args.epoch = int(override_epochs)
@@ -293,6 +316,7 @@ def stream_live_run(
 
         classes = get_class_names(dataset)
         dev_info = get_device_info()
+        device_label = dev_info.get("gpu_name") or dev_info.get("device") or "cpu"
         model_cls = torchvision.models.resnet18 if first_args.model == "resnet18_pretrained" else ResNet.ResNet18
 
         runtimes: dict[str, _MethodRuntime] = {}
@@ -302,10 +326,28 @@ def stream_live_run(
             if override_epochs is not None:
                 m_args.epoch = int(override_epochs)
             conf.args = m_args
+            ckpt_label = (
+                Path(m_args.load_checkpoint_path).name
+                if getattr(m_args, "load_checkpoint_path", None)
+                else "IMAGENET1K_V1"
+            )
+            yield _make_log(
+                "load",
+                "model",
+                f"Loading model for {mid} (weights={ckpt_label}, device={device_label})...",
+                method=mid,
+            )
+            m_t0 = time.perf_counter()
             learner = BiTTA(model_cls, corruptions)
             rt = _MethodRuntime(method_id=mid, args=m_args, learner=learner, classes=classes)
             rt.install_query_hook()
             runtimes[mid] = rt
+            yield _make_log(
+                "ok",
+                "model",
+                f"Model ready for {mid} ({ckpt_label} on {device_label}) in {time.perf_counter() - m_t0:.2f}s",
+                method=mid,
+            )
 
         ds_display_name = (
             f"{ds_meta['name']} (Natural Field Shift)"
@@ -343,6 +385,14 @@ def stream_live_run(
             if stop_event is not None and stop_event.is_set():
                 return
 
+            yield _make_log(
+                "load",
+                "data",
+                f"Loading domain {corr_idx + 1}/{len(corruptions)}: {corr} ({n_samples} samples, seed={seed})...",
+                corruption=corr,
+                corruption_idx=corr_idx,
+            )
+            d_t0 = time.perf_counter()
             imgs_nhwc, labels_np = loader(corr, n_samples, seed)
             n_samples_curr = min(n_samples, (len(imgs_nhwc) // BATCH_SIZE) * BATCH_SIZE)
 
@@ -355,6 +405,23 @@ def stream_live_run(
             cls_tensor = torch.from_numpy(labels_np[:n_samples_curr].astype(np.int64))
             domain_tensor = torch.zeros(n_samples_curr, dtype=torch.int64)
             target_set = (feats_chw, cls_tensor, domain_tensor)
+            curr_batches = n_samples_curr // BATCH_SIZE
+
+            yield _make_log(
+                "ok",
+                "data",
+                f"Domain {corr} ready: {n_samples_curr} imgs ({curr_batches} batches, {target_hw}x{target_hw}) in {time.perf_counter() - d_t0:.2f}s",
+                corruption=corr,
+                corruption_idx=corr_idx,
+            )
+
+            if reset_per_corruption and corr_idx > 0:
+                yield _make_log(
+                    "info",
+                    "adapt",
+                    f"Fully TTA reset: restoring model & Platt buffer before domain {corr}",
+                    corruption=corr,
+                )
 
             for mid, rt in runtimes.items():
                 conf.args = rt.args
@@ -366,7 +433,8 @@ def stream_live_run(
                 rt.learner.occurred_class = [0 for _ in range(rt.args.opt["num_class"])]
                 rt.learner.target_train_set = target_set
 
-            curr_batches = n_samples_curr // BATCH_SIZE
+            domain_correct: dict[str, int] = {mid: 0 for mid in runtimes}
+            domain_seen: dict[str, int] = {mid: 0 for mid in runtimes}
             for local_b in range(curr_batches):
                 if stop_event is not None and stop_event.is_set():
                     return
@@ -389,6 +457,8 @@ def stream_live_run(
                     batch_gts = rt.learner.json_eval["gt"][-BATCH_SIZE:]
                     batch_preds = rt.learner.json_eval["pred"][-BATCH_SIZE:]
                     batch_correct = sum(1 for g, p in zip(batch_gts, batch_preds) if g == p)
+                    domain_correct[mid] += batch_correct
+                    domain_seen[mid] += len(batch_gts)
                     rt.total_correct += batch_correct
                     rt.total_seen += len(batch_gts)
                     cum_acc = (rt.total_correct / rt.total_seen) * 100.0 if rt.total_seen else 0.0
@@ -443,22 +513,55 @@ def stream_live_run(
                         "queried_samples": queried_samples,
                     },
                 )
+
+                prop_m = batch_metrics.get("bitta_proposal")
+                base_m = batch_metrics.get("bitta_baseline")
+                parts = [f"Batch {global_batch_idx + 1}/{total_batches} [{corr}] {b_elapsed_ms:.0f}ms"]
+                if prop_m:
+                    parts.append(f"Proposal={prop_m['cum_acc']:.2f}%")
+                if base_m:
+                    parts.append(f"Orig={base_m['cum_acc']:.2f}%")
+                if prop_m and base_m:
+                    parts.append(f"Δ={prop_m['cum_acc'] - base_m['cum_acc']:+.2f}%")
+                if prop_m:
+                    p_state = "Active" if prop_m["platt_fitted"] else "Warmup"
+                    parts.append(f"Platt={p_state}({prop_m['platt_n_pairs']}/300)")
+                yield _make_log("batch", "adapt", " | ".join(parts), corruption=corr, batch_idx=global_batch_idx)
                 global_batch_idx += 1
 
+            dom_parts = [f"Finished domain {corr} ({n_samples_curr} imgs)"]
+            for mid in ("bitta_proposal", "bitta_baseline"):
+                if mid in domain_seen and domain_seen[mid]:
+                    d_acc = (domain_correct[mid] / domain_seen[mid]) * 100.0
+                    lbl = "Proposal" if mid == "bitta_proposal" else "Orig"
+                    dom_parts.append(f"{lbl}={d_acc:.2f}%")
+            yield _make_log("ok", "adapt", " | ".join(dom_parts), corruption=corr, corruption_idx=corr_idx)
+
+        total_elapsed = round(time.perf_counter() - t_start, 2)
+        final_cum_acc = {
+            mid: round((rt.total_correct / rt.total_seen) * 100.0, 2) if rt.total_seen else 0.0
+            for mid, rt in runtimes.items()
+        }
+        yield _make_log(
+            "ok",
+            "done",
+            f"Run completed in {total_elapsed:.2f}s ({global_batch_idx * BATCH_SIZE} imgs) | "
+            + " | ".join(f"{'Proposal' if k == 'bitta_proposal' else 'Orig'}={v:.2f}%" for k, v in final_cum_acc.items()),
+            elapsed_s=total_elapsed,
+        )
         yield (
             "done",
             {
                 "total_batches": global_batch_idx,
                 "total_images": global_batch_idx * BATCH_SIZE,
-                "elapsed_s": round(time.perf_counter() - t_start, 2),
-                "final_cum_acc": {
-                    mid: round((rt.total_correct / rt.total_seen) * 100.0, 2) if rt.total_seen else 0.0
-                    for mid, rt in runtimes.items()
-                },
+                "elapsed_s": total_elapsed,
+                "final_cum_acc": final_cum_acc,
             },
         )
     except Exception as exc:
-        yield ("error", {"message": f"{type(exc).__name__}: {exc}"})
+        err_msg = f"{type(exc).__name__}: {exc}"
+        yield _make_log("err", "error", err_msg)
+        yield ("error", {"message": err_msg})
     finally:
         for d in tmp_dirs:
             d.cleanup()

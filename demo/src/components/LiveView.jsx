@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Cpu,
   Gauge,
+  Loader2,
   Play,
   Radio,
   RefreshCw,
@@ -27,8 +28,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import LiveTerminalDrawer from './LiveTerminalDrawer'
+import LiveResultsSummary from './LiveResultsSummary'
 
 const STORAGE_KEY = 'bitta_live_backend_url'
+const RUN_HISTORY_KEY = 'bitta_live_run_history_v1'
+const MAX_LOGS = 500
+const MAX_RUN_HISTORY = 25
 const DEFAULT_GIST_ID = ''
 const BACKEND_GIST_ID = String(import.meta.env.VITE_BACKEND_GIST_ID || DEFAULT_GIST_ID).trim()
 const BACKEND_GIST_FILE = 'live_backend.json'
@@ -157,6 +163,65 @@ function normalizeBaseUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '')
 }
 
+function formatDomainLabel(corrId) {
+  const cMeta = ALL_CORRUPTIONS.find((c) => c.id === corrId)
+  if (cMeta) return { name: cMeta.name, short: cMeta.short }
+  if (corrId === 'field_natural') return { name: 'Field (Natural)', short: 'Field' }
+  return { name: String(corrId || 'unknown'), short: String(corrId || 'unknown') }
+}
+
+function loadRunHistory() {
+  try {
+    const raw = localStorage.getItem(RUN_HISTORY_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function buildDomainRows(activeRun) {
+  if (!activeRun) return []
+  return activeRun.domainOrder.map((domainId) => {
+    const d = activeRun.domainMap.get(domainId)
+    const propDom = d.batches > 0 && d.propCount > 0 ? d.propSum / d.propCount : null
+    const baseDom = d.batches > 0 && d.baseCount > 0 ? d.baseSum / d.baseCount : null
+    return {
+      domainId,
+      domainName: d.domainName,
+      batches: d.batches,
+      images: d.images,
+      proposalDomainAcc: propDom != null ? Number(propDom.toFixed(2)) : null,
+      baselineDomainAcc: baseDom != null ? Number(baseDom.toFixed(2)) : null,
+      deltaDomain: propDom != null && baseDom != null ? Number((propDom - baseDom).toFixed(2)) : null,
+      proposalCumAcc: d.propCum != null ? Number(d.propCum.toFixed(2)) : null,
+      baselineCumAcc: d.baseCum != null ? Number(d.baseCum.toFixed(2)) : null,
+      deltaCum: d.propCum != null && d.baseCum != null ? Number((d.propCum - d.baseCum).toFixed(2)) : null,
+    }
+  })
+}
+
+function snapshotActiveRun(activeRun, inProgress) {
+  if (!activeRun) return null
+  return {
+    id: activeRun.id,
+    timestamp: activeRun.timestamp,
+    datasetId: activeRun.datasetId,
+    datasetName: activeRun.datasetName,
+    setting: activeRun.setting,
+    seed: activeRun.seed,
+    device: activeRun.device,
+    totalImages: activeRun.totalImages,
+    elapsedS: activeRun.elapsedS,
+    proposalFinal: activeRun.proposalFinal,
+    baselineFinal: activeRun.baselineFinal,
+    deltaFinal: activeRun.deltaFinal,
+    inProgress,
+    domains: buildDomainRows(activeRun),
+  }
+}
+
 function LiveTooltip({ active, payload }) {
   if (!active || !payload || !payload.length) return null
   const row = payload[0].payload
@@ -235,7 +300,63 @@ export default function LiveView() {
   const [latestBatch, setLatestBatch] = useState(null)
   const [doneSummary, setDoneSummary] = useState(null)
 
+  const [logs, setLogs] = useState([])
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [unreadLogCount, setUnreadLogCount] = useState(0)
+  const [livePhase, setLivePhase] = useState(null)
+  const [phaseElapsedSec, setPhaseElapsedSec] = useState(0)
+  const [runHistory, setRunHistory] = useState(() => loadRunHistory())
+  const [selectedRunId, setSelectedRunId] = useState(null)
+  const [activeRunPreview, setActiveRunPreview] = useState(null)
+
   const eventSourceRef = useRef(null)
+  const logIdRef = useRef(0)
+  const terminalOpenRef = useRef(false)
+  const activeRunRef = useRef(null)
+
+  useEffect(() => {
+    terminalOpenRef.current = terminalOpen
+    if (terminalOpen) {
+      setUnreadLogCount(0)
+    }
+  }, [terminalOpen])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RUN_HISTORY_KEY, JSON.stringify(runHistory))
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [runHistory])
+
+  useEffect(() => {
+    const running = streamState === 'connecting' || streamState === 'streaming'
+    if (!running) {
+      setPhaseElapsedSec(0)
+      return
+    }
+    const timer = setInterval(() => {
+      setPhaseElapsedSec((s) => s + 1)
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [streamState])
+
+  function appendLog(level, phase, message, ts) {
+    const entry = {
+      id: ++logIdRef.current,
+      ts: ts || new Date().toISOString(),
+      level: level || 'info',
+      phase: phase || 'client',
+      message: String(message || ''),
+    }
+    setLogs((prev) => {
+      const next = [...prev, entry]
+      return next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next
+    })
+    if (!terminalOpenRef.current) {
+      setUnreadLogCount((c) => c + 1)
+    }
+  }
 
   useEffect(() => {
     try {
@@ -274,9 +395,11 @@ export default function LiveView() {
         data: null,
         error: 'Enter a Colab Tunnel URL or http://127.0.0.1:8000 first.',
       })
+      appendLog('err', 'health', 'Check Health aborted: Backend URL is empty.')
       return
     }
     setHealthStatus({ state: 'checking', data: null, error: null })
+    appendLog('info', 'health', `Checking backend health at ${cleanUrl}/api/health ...`)
     try {
       const res = await fetch(`${cleanUrl}/api/health`)
       if (!res.ok) {
@@ -284,8 +407,15 @@ export default function LiveView() {
       }
       const json = await res.json()
       setHealthStatus({ state: 'connected', data: json, error: null })
+      appendLog(
+        'ok',
+        'health',
+        `Connected: ${json.gpu_name || json.device || 'ready'} (status=${json.status || 'ok'})`
+      )
     } catch (err) {
-      setHealthStatus({ state: 'error', data: null, error: err.message || 'Connection failed' })
+      const msg = err.message || 'Connection failed'
+      setHealthStatus({ state: 'error', data: null, error: msg })
+      appendLog('err', 'health', `Health check failed: ${msg}`)
     }
   }
 
@@ -296,15 +426,18 @@ export default function LiveView() {
   async function handleAutoDetect(gistIdOverride) {
     const gid = String(gistIdOverride ?? BACKEND_GIST_ID).trim()
     if (!gid) {
+      const msg = 'Auto-detect requires VITE_BACKEND_GIST_ID (or use a Magic Link ?tab=live&backend=...).'
       setHealthStatus({
         state: 'error',
         data: null,
-        error: 'Auto-detect requires VITE_BACKEND_GIST_ID (or use a Magic Link ?tab=live&backend=...).',
+        error: msg,
       })
+      appendLog('err', 'gist', msg)
       return
     }
     setDetectStatus('detecting')
     setHealthStatus({ state: 'checking', data: null, error: null })
+    appendLog('load', 'gist', `Auto-detecting backend URL from GitHub Gist (${gid})...`)
     try {
       const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gid)}`, {
         cache: 'no-store',
@@ -324,13 +457,16 @@ export default function LiveView() {
         throw new Error('Gist does not contain a valid backend_url')
       }
       setBackendUrl(detectedUrl)
+      appendLog('ok', 'gist', `Detected backend URL from Gist: ${detectedUrl}`)
       await checkHealthForUrl(detectedUrl)
     } catch (err) {
+      const msg = err.message || 'Auto-detect failed'
       setHealthStatus({
         state: 'error',
         data: null,
-        error: err.message || 'Auto-detect failed',
+        error: msg,
       })
+      appendLog('err', 'gist', `Auto-detect failed: ${msg}`)
     } finally {
       setDetectStatus('idle')
     }
@@ -388,12 +524,17 @@ export default function LiveView() {
     setSamplesPerCorruption(nSamples)
   }
 
-  function handleStopStream() {
+  function handleStopStream(silent = false) {
+    const hadActive = Boolean(eventSourceRef.current)
     if (eventSourceRef.current) {
       eventSourceRef.current.close()
       eventSourceRef.current = null
     }
     setStreamState((prev) => (prev === 'streaming' || prev === 'connecting' ? 'idle' : prev))
+    if (!silent && hadActive) {
+      setLivePhase({ phase: 'stopped', message: 'Stream stopped by user.' })
+      appendLog('info', 'stop', 'Live stream stopped by user.')
+    }
   }
 
   function handleSelectDataset(ds) {
@@ -409,22 +550,51 @@ export default function LiveView() {
 
   function handleStartStream() {
     if (!normalizedUrl) {
-      setStreamError('Please enter and verify a Backend URL before starting a live run.')
+      const msg = 'Please enter and verify a Backend URL before starting a live run.'
+      setStreamError(msg)
       setStreamState('error')
+      appendLog('err', 'connect', msg)
       return
     }
-    handleStopStream()
+    handleStopStream(true)
 
     setStreamError(null)
     setMeta(null)
     setHistory([])
     setLatestBatch(null)
     setDoneSummary(null)
+    setActiveRunPreview(null)
+    setPhaseElapsedSec(0)
     setStreamState('connecting')
 
     const activeDsMeta = LIVE_DATASETS.find((d) => d.id === dataset) || LIVE_DATASETS[0]
     const isNatural = activeDsMeta.shiftMode === 'natural'
     const domains = isNatural ? ['field_natural'] : selectedCorruptions
+    const settingLabel = activeDsMeta.continuousOnly || !resetPerCorruption ? 'Continuous Shift' : 'Fully TTA'
+
+    const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    activeRunRef.current = {
+      id: runId,
+      timestamp: new Date().toISOString(),
+      datasetId: dataset,
+      datasetName: activeDsMeta.shortName,
+      setting: settingLabel,
+      seed,
+      device: healthStatus.data?.gpu_name || healthStatus.data?.device || 'Connected',
+      batchSize: 64,
+      totalImages: 0,
+      elapsedS: 0,
+      proposalFinal: null,
+      baselineFinal: null,
+      deltaFinal: null,
+      domainMap: new Map(),
+      domainOrder: [],
+    }
+    setSelectedRunId(runId)
+
+    const connectMsg = `Connecting to SSE stream: ${activeDsMeta.shortName} | ${settingLabel} | seed=${seed} | domains=${domains.length} | ${samplesPerCorruption} imgs/domain`
+    setLivePhase({ phase: 'connect', message: connectMsg })
+    appendLog('info', 'connect', connectMsg)
 
     const params = new URLSearchParams({
       dataset,
@@ -438,24 +608,47 @@ export default function LiveView() {
     const es = new EventSource(`${normalizedUrl}/api/live/stream?${params.toString()}`)
     eventSourceRef.current = es
 
+    es.addEventListener('log', (ev) => {
+      try {
+        const payload = JSON.parse(ev.data)
+        appendLog(payload.level || 'info', payload.phase || 'backend', payload.message || '', payload.ts)
+        if (payload.message) {
+          setLivePhase({ phase: payload.phase || 'backend', message: payload.message })
+        }
+      } catch {
+        // Ignore malformed log events
+      }
+    })
+
     es.addEventListener('meta', (ev) => {
       const payload = JSON.parse(ev.data)
       setMeta(payload)
       setStreamState('streaming')
+      if (activeRunRef.current) {
+        activeRunRef.current.datasetName = payload.dataset_name || activeRunRef.current.datasetName
+        activeRunRef.current.setting = payload.setting || activeRunRef.current.setting
+        activeRunRef.current.seed = payload.seed != null ? payload.seed : activeRunRef.current.seed
+        activeRunRef.current.device = payload.gpu_name || payload.device || activeRunRef.current.device
+        activeRunRef.current.batchSize = payload.batch_size || 64
+      }
+      setLivePhase({
+        phase: 'data',
+        message: `Metadata received (${payload.total_images} imgs, ${payload.total_batches} batches). Preparing first domain...`,
+      })
     })
 
     es.addEventListener('batch', (ev) => {
       const payload = JSON.parse(ev.data)
       const prop = payload.metrics?.bitta_proposal
       const base = payload.metrics?.bitta_baseline
-      const cMeta = ALL_CORRUPTIONS.find((c) => c.id === payload.corruption)
-      const domainName =
-        cMeta?.name || (payload.corruption === 'field_natural' ? 'Field (Natural)' : payload.corruption)
-      const domainShort =
-        cMeta?.short || (payload.corruption === 'field_natural' ? 'Field' : payload.corruption)
+      const { name: domainName, short: domainShort } = formatDomainLabel(payload.corruption)
 
       setLatestBatch(payload)
       setStreamState('streaming')
+      setLivePhase({
+        phase: 'adapt',
+        message: `Adapting batch ${payload.batch_idx + 1}/${payload.total_batches} · ${domainName}`,
+      })
       setHistory((prev) => [
         ...prev,
         {
@@ -468,32 +661,106 @@ export default function LiveView() {
           baselineBatch: base ? base.batch_acc : null,
         },
       ])
+
+      const cur = activeRunRef.current
+      if (cur) {
+        const domainId = payload.corruption
+        let dom = cur.domainMap.get(domainId)
+        if (!dom) {
+          dom = {
+            domainId,
+            domainName,
+            batches: 0,
+            images: 0,
+            propSum: 0,
+            propCount: 0,
+            baseSum: 0,
+            baseCount: 0,
+            propCum: null,
+            baseCum: null,
+          }
+          cur.domainMap.set(domainId, dom)
+          cur.domainOrder.push(domainId)
+        }
+        dom.batches += 1
+        dom.images = dom.batches * (cur.batchSize || 64)
+        if (prop?.batch_acc != null) {
+          dom.propSum += prop.batch_acc
+          dom.propCount += 1
+        }
+        if (base?.batch_acc != null) {
+          dom.baseSum += base.batch_acc
+          dom.baseCount += 1
+        }
+        if (prop?.cum_acc != null) dom.propCum = prop.cum_acc
+        if (base?.cum_acc != null) dom.baseCum = base.cum_acc
+
+        cur.totalImages = payload.images_processed || cur.totalImages
+        cur.elapsedS = payload.elapsed_s != null ? payload.elapsed_s : cur.elapsedS
+        if (prop?.cum_acc != null) cur.proposalFinal = prop.cum_acc
+        if (base?.cum_acc != null) cur.baselineFinal = base.cum_acc
+        cur.deltaFinal =
+          cur.proposalFinal != null && cur.baselineFinal != null
+            ? Number((cur.proposalFinal - cur.baselineFinal).toFixed(2))
+            : null
+        setActiveRunPreview(snapshotActiveRun(cur, true))
+      }
     })
 
     es.addEventListener('done', (ev) => {
       const payload = JSON.parse(ev.data)
       setDoneSummary(payload)
       setStreamState('done')
+      setLivePhase({ phase: 'done', message: `Completed in ${payload.elapsed_s}s` })
+
+      const cur = activeRunRef.current
+      if (cur) {
+        if (payload.total_images != null) cur.totalImages = payload.total_images
+        if (payload.elapsed_s != null) cur.elapsedS = payload.elapsed_s
+        if (payload.final_cum_acc?.bitta_proposal != null) {
+          cur.proposalFinal = payload.final_cum_acc.bitta_proposal
+        }
+        if (payload.final_cum_acc?.bitta_baseline != null) {
+          cur.baselineFinal = payload.final_cum_acc.bitta_baseline
+        }
+        cur.deltaFinal =
+          cur.proposalFinal != null && cur.baselineFinal != null
+            ? Number((cur.proposalFinal - cur.baselineFinal).toFixed(2))
+            : null
+        const finalized = snapshotActiveRun(cur, false)
+        setRunHistory((prev) => [finalized, ...prev].slice(0, MAX_RUN_HISTORY))
+        setSelectedRunId(finalized.id)
+        setActiveRunPreview(null)
+        activeRunRef.current = null
+      }
+
       es.close()
       eventSourceRef.current = null
     })
 
     es.addEventListener('error', (ev) => {
       if (ev.data) {
+        let msg = 'Backend stream reported an error.'
         try {
           const payload = JSON.parse(ev.data)
-          setStreamError(payload.message || 'Backend stream reported an error.')
+          msg = payload.message || msg
         } catch {
-          setStreamError('Backend stream reported an error.')
+          // Keep default message
         }
+        setStreamError(msg)
         setStreamState('error')
+        setLivePhase({ phase: 'error', message: msg })
+        appendLog('err', 'error', msg)
         es.close()
         eventSourceRef.current = null
       } else if (es.readyState === EventSource.CLOSED) {
         setStreamState((prev) => (prev === 'done' ? 'done' : 'idle'))
       } else {
-        setStreamError('SSE connection interrupted. Check that the Colab tunnel is still running.')
+        const msg = 'SSE connection interrupted. Check that the Colab tunnel is still running.'
+        setStreamError(msg)
         setStreamState('error')
+        setLivePhase({ phase: 'error', message: msg })
+        appendLog('err', 'error', msg)
         es.close()
         eventSourceRef.current = null
       }
@@ -523,7 +790,7 @@ export default function LiveView() {
     'Not connected'
 
   return (
-    <div className="space-y-5">
+    <div className={`space-y-5 transition-[padding] duration-200 ${terminalOpen ? 'pb-[290px]' : ''}`}>
       {/* Backend Connection Bar */}
       <section className="glass-card rounded-2xl p-4 sm:p-5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -834,6 +1101,24 @@ export default function LiveView() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="live-log-toggle"
+              onClick={() => setTerminalOpen((v) => !v)}
+              className={`relative inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition sm:text-sm ${
+                terminalOpen
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-700 bg-slate-900/80 text-slate-200 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Terminal className="h-4 w-4 text-emerald-400" />
+              Log
+              {!terminalOpen && unreadLogCount > 0 && (
+                <span className="font-mono-num inline-flex min-w-[20px] items-center justify-center rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                  {unreadLogCount > 99 ? '99+' : unreadLogCount}
+                </span>
+              )}
+            </button>
             {!isRunning ? (
               <button
                 type="button"
@@ -846,7 +1131,7 @@ export default function LiveView() {
             ) : (
               <button
                 type="button"
-                onClick={handleStopStream}
+                onClick={() => handleStopStream(false)}
                 className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-rose-500 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-rose-500/25 transition hover:bg-rose-400 sm:text-sm"
               >
                 <Square className="h-4 w-4" />
@@ -964,19 +1249,55 @@ export default function LiveView() {
               Batch-by-batch adaptation curve updated live as SSE events arrive ({meta?.setting || (resetPerCorruption ? 'Fully TTA' : 'Continuous Shift')})
             </p>
           </div>
-          {doneSummary && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-mono-num text-xs font-semibold text-emerald-300">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Completed in {doneSummary.elapsed_s}s
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {isRunning && history.length > 0 && livePhase?.phase === 'data' && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-3 py-1 font-mono-num text-[11px] font-medium text-amber-200">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+                {livePhase.message}
+              </span>
+            )}
+            {doneSummary && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-mono-num text-xs font-semibold text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Completed in {doneSummary.elapsed_s}s
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="h-[300px] w-full">
           {history.length === 0 ? (
-            <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-700/80 text-xs text-slate-400">
-              Connect a backend and click <strong className="mx-1 text-emerald-300">Start Live Run</strong> to stream real-time adaptation curves.
-            </div>
+            isRunning ? (
+              <div
+                data-testid="live-phase-banner"
+                className="flex h-full flex-col items-center justify-center gap-3 rounded-xl border border-emerald-500/30 bg-slate-950/60 px-6 text-center"
+              >
+                <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-slate-100">
+                    Preparing Live Pipeline
+                    <span className="ml-2 font-mono-num text-xs font-medium text-emerald-300">
+                      {phaseElapsedSec}s elapsed
+                    </span>
+                  </p>
+                  <p className="max-w-xl font-mono-num text-xs text-slate-300">
+                    {livePhase?.message || 'Loading model checkpoints and first domain...'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTerminalOpen(true)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-slate-800"
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  Open Log Terminal
+                </button>
+              </div>
+            ) : (
+              <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-700/80 text-xs text-slate-400">
+                Connect a backend and click <strong className="mx-1 text-emerald-300">Start Live Run</strong> to stream real-time adaptation curves.
+              </div>
+            )
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={history} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
@@ -1134,6 +1455,29 @@ export default function LiveView() {
           ))}
         </div>
       </section>
+
+      <LiveResultsSummary
+        runHistory={runHistory}
+        activeRunPreview={activeRunPreview}
+        selectedRunId={selectedRunId}
+        onSelectRun={setSelectedRunId}
+        onClearHistory={() => {
+          setRunHistory([])
+          setSelectedRunId(null)
+        }}
+      />
+
+      <LiveTerminalDrawer
+        open={terminalOpen}
+        onClose={() => setTerminalOpen(false)}
+        logs={logs}
+        onClear={() => {
+          setLogs([])
+          setUnreadLogCount(0)
+        }}
+        isRunning={isRunning}
+        currentPhase={livePhase}
+      />
     </div>
   )
 }

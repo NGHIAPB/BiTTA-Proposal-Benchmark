@@ -93,10 +93,13 @@ def test_live_stream_sse_real_bitta():
         backend_app.TEST_DATA_LOADER_FN = None
 
     events = _parse_sse_events(raw_text)
-    event_names = [e[0] for e in events]
-    assert event_names == ["meta", "batch", "batch", "done"]
+    core_events = [e for e in events if e[0] != "log"]
+    log_events = [e for e in events if e[0] == "log"]
+    assert [e[0] for e in core_events] == ["meta", "batch", "batch", "done"]
+    log_phases = {e[1]["phase"] for e in log_events}
+    assert {"init", "model", "data", "adapt", "done"}.issubset(log_phases)
 
-    meta = events[0][1]
+    meta = core_events[0][1]
     assert meta["dataset"] == "cifar100"
     assert meta["num_classes"] == 100
     assert meta["total_batches"] == 2
@@ -104,7 +107,7 @@ def test_live_stream_sse_real_bitta():
     assert meta["corruptions"] == ["gaussian_noise"]
     assert meta["methods"] == ["bitta_proposal", "bitta_baseline"]
 
-    for expected_idx, (_, batch_payload) in enumerate(events[1:3]):
+    for expected_idx, (_, batch_payload) in enumerate(core_events[1:3]):
         assert batch_payload["batch_idx"] == expected_idx
         assert batch_payload["corruption"] == "gaussian_noise"
         assert batch_payload["images_processed"] == (expected_idx + 1) * 64
@@ -125,7 +128,7 @@ def test_live_stream_sse_real_bitta():
         assert prop_m["platt_fitted"] is False
         assert batch_payload["metrics"]["bitta_baseline"]["platt_a"] is None
 
-    done = events[-1][1]
+    done = core_events[-1][1]
     assert done["total_batches"] == 2
     assert done["total_images"] == 128
     assert set(done["final_cum_acc"].keys()) == {"bitta_proposal", "bitta_baseline"}
@@ -161,15 +164,18 @@ def test_live_stream_sse_imagenet_c_1000_classes():
         backend_app.TEST_OVERRIDE_EPOCHS = None
 
     events = _parse_sse_events(raw_text)
-    assert [e[0] for e in events] == ["meta", "batch", "done"]
+    core_events = [e for e in events if e[0] != "log"]
+    log_events = [e for e in events if e[0] == "log"]
+    assert [e[0] for e in core_events] == ["meta", "batch", "done"]
+    assert {"init", "model", "data", "adapt", "done"}.issubset({e[1]["phase"] for e in log_events})
 
-    meta = events[0][1]
+    meta = core_events[0][1]
     assert meta["dataset"] == "imagenet_c"
     assert meta["num_classes"] == 1000
     assert meta["img_size"] == 224
     assert meta["total_batches"] == 1
 
-    batch_payload = events[1][1]
+    batch_payload = core_events[1][1]
     assert batch_payload["images_processed"] == 64
     for mid in ("bitta_proposal", "bitta_baseline"):
         qs = batch_payload["queried_samples"][mid]
@@ -318,14 +324,17 @@ def test_live_stream_sse_plantdoc_natural_shift(tmp_path, monkeypatch):
         backend_app.TEST_OVERRIDE_EPOCHS = None
 
     events = _parse_sse_events(raw_text)
-    assert [e[0] for e in events] == ["meta", "batch", "done"]
-    meta = events[0][1]
+    core_events = [e for e in events if e[0] != "log"]
+    log_events = [e for e in events if e[0] == "log"]
+    assert [e[0] for e in core_events] == ["meta", "batch", "done"]
+    assert {"init", "model", "data", "adapt", "done"}.issubset({e[1]["phase"] for e in log_events})
+    meta = core_events[0][1]
     assert meta["dataset"] == "plantdoc"
     assert meta["num_classes"] == 28
     assert meta["reset_per_corruption"] is False
     assert meta["setting"] == "Continuous Shift"
     assert meta["corruptions"] == ["field_natural"]
-    batch_payload = events[1][1]
+    batch_payload = core_events[1][1]
     assert batch_payload["corruption"] == "field_natural"
     for mid in ("bitta_proposal", "bitta_baseline"):
         qs = batch_payload["queried_samples"][mid]
@@ -333,3 +342,35 @@ def test_live_stream_sse_plantdoc_natural_shift(tmp_path, monkeypatch):
         for q in qs:
             assert 0 <= q["gt_idx"] < 28
             assert isinstance(q["gt_name"], str) and len(q["gt_name"]) > 0
+
+
+def test_stream_live_run_emits_structured_log_phases():
+    import demo.backend.runner as runner_mod
+
+    # Fast synthetic error-free check on invalid inputs -> no crash; full phase check uses real runner with fake loader
+    def fake_loader(corruption: str, n_samples: int, seed: int):
+        rng = np.random.default_rng(seed + 11)
+        imgs = rng.integers(0, 256, size=(n_samples, 224, 224, 3), dtype=np.uint8)
+        labels = rng.integers(0, 1000, size=(n_samples,), dtype=np.int64)
+        return imgs, labels
+
+    events = list(
+        runner_mod.stream_live_run(
+            corruptions=["gaussian_noise"],
+            samples_per_corruption=64,
+            methods=("bitta_proposal", "bitta_baseline"),
+            seed=0,
+            reset_per_corruption=False,
+            dataset="imagenet_c",
+            data_loader_fn=fake_loader,
+            override_epochs=1,
+        )
+    )
+    log_events = [payload for ev, payload in events if ev == "log"]
+    assert len(log_events) >= 6
+    phases = {entry["phase"] for entry in log_events}
+    assert {"init", "model", "data", "adapt", "done"}.issubset(phases)
+    for entry in log_events:
+        assert "ts" in entry and entry["ts"]
+        assert entry["level"] in {"info", "load", "batch", "ok", "err"}
+        assert isinstance(entry["message"], str) and entry["message"]
