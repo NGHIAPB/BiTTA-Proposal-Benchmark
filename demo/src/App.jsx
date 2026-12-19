@@ -1,8 +1,11 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import Header from './components/Header'
 import ContinuousView from './components/ContinuousView'
 import FullyView from './components/FullyView'
 import LiveView from './components/LiveView'
+
+const ADMIN_NOTIFIED_KEY = 'bitta_admin_notified_v1'
+const DEFAULT_POLL_MS = 8000
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
@@ -18,6 +21,131 @@ export default function App() {
   })
   const [bundle, setBundle] = useState(null)
   const [error, setError] = useState(null)
+  const [backendGate, setBackendGate] = useState({
+    configured: false,
+    checking: true,
+    online: false,
+    backendUrl: '',
+    health: null,
+  })
+  const activeTabRef = useRef(activeTab)
+  activeTabRef.current = activeTab
+
+  useEffect(() => {
+    let params
+    try {
+      params = new URLSearchParams(window.location.search)
+    } catch {
+      params = null
+    }
+
+    const hasMagicBackend = Boolean(params?.get('backend'))
+    const isAdmin = params?.get('admin') === '1'
+    const gistParam = String(params?.get('gist') || '').trim()
+
+    if (hasMagicBackend) {
+      setBackendGate({
+        configured: false,
+        checking: false,
+        online: false,
+        backendUrl: '',
+        health: null,
+      })
+      return
+    }
+
+    let cancelled = false
+    let pollTimer = null
+    const pollMs =
+      typeof window !== 'undefined' && Number(window.__BITTA_POLL_MS__) > 0
+        ? Number(window.__BITTA_POLL_MS__)
+        : DEFAULT_POLL_MS
+
+    const statusUrl = gistParam
+      ? `/api/backend-status?gist=${encodeURIComponent(gistParam)}`
+      : '/api/backend-status'
+
+    async function maybeNotifyAdmin() {
+      if (isAdmin) return
+      try {
+        if (sessionStorage.getItem(ADMIN_NOTIFIED_KEY) === '1') return
+        sessionStorage.setItem(ADMIN_NOTIFIED_KEY, '1')
+      } catch {
+        // Ignore sessionStorage restrictions
+      }
+      try {
+        await fetch('/api/notify-admin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: window.location.href,
+            activeTab: activeTabRef.current,
+          }),
+        })
+      } catch {
+        // Swallow network errors silently
+      }
+    }
+
+    async function checkStatus(isInitial) {
+      try {
+        const res = await fetch(statusUrl, { cache: 'no-store' })
+        const contentType = res.headers.get('content-type') || ''
+        if (!res.ok || !contentType.includes('application/json')) {
+          if (!cancelled && isInitial) {
+            setBackendGate({
+              configured: false,
+              checking: false,
+              online: false,
+              backendUrl: '',
+              health: null,
+            })
+          }
+          return
+        }
+
+        const data = await res.json()
+        if (cancelled) return
+
+        const configured = Boolean(data?.configured)
+        const online = Boolean(data?.online)
+        const backendUrl = String(data?.backend_url || '').trim()
+        const health = data?.health || null
+
+        setBackendGate({
+          configured,
+          checking: false,
+          online,
+          backendUrl,
+          health,
+        })
+
+        if (configured && !online) {
+          if (isInitial) {
+            maybeNotifyAdmin()
+          }
+          pollTimer = setTimeout(() => checkStatus(false), pollMs)
+        }
+      } catch {
+        if (!cancelled && isInitial) {
+          setBackendGate({
+            configured: false,
+            checking: false,
+            online: false,
+            backendUrl: '',
+            health: null,
+          })
+        }
+      }
+    }
+
+    checkStatus(true)
+
+    return () => {
+      cancelled = true
+      if (pollTimer) clearTimeout(pollTimer)
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -77,7 +205,7 @@ export default function App() {
 
       <main className="mx-auto mt-5 max-w-[1440px] px-4 sm:px-6">
         {activeTab === 'live' ? (
-          <LiveView />
+          <LiveView backendGate={backendGate} />
         ) : (
           <>
             {error && (

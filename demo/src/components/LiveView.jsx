@@ -275,7 +275,16 @@ function LiveTooltip({ active, payload }) {
   )
 }
 
-export default function LiveView() {
+export default function LiveView({ backendGate }) {
+  const hasMagicBackendRef = useRef((() => {
+    try {
+      return Boolean(new URLSearchParams(window.location.search).get('backend'))
+    } catch {
+      return false
+    }
+  })())
+  const syncedGateUrlRef = useRef('')
+
   const [backendUrl, setBackendUrl] = useState(() => {
     try {
       return localStorage.getItem(STORAGE_KEY) || ''
@@ -497,7 +506,7 @@ export default function LiveView() {
     }
 
     const resolvedGistId = String(gistParam || BACKEND_GIST_ID).trim()
-    if (resolvedGistId) {
+    if (resolvedGistId && !backendGate?.configured) {
       if (gistParam) {
         try {
           window.history.replaceState({}, '', window.location.pathname)
@@ -509,6 +518,25 @@ export default function LiveView() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (!backendGate?.online || !backendGate?.backendUrl) return
+    const cleanUrl = normalizeBaseUrl(backendGate.backendUrl)
+    if (!cleanUrl || syncedGateUrlRef.current === cleanUrl) return
+    syncedGateUrlRef.current = cleanUrl
+    setBackendUrl(cleanUrl)
+    setHealthStatus({
+      state: 'connected',
+      data: backendGate.health || null,
+      error: null,
+    })
+    appendLog(
+      'ok',
+      'health',
+      `Backend online automatically: ${cleanUrl} (${backendGate.health?.gpu_name || backendGate.health?.device || 'ready'})`
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backendGate?.online, backendGate?.backendUrl, backendGate?.health])
 
   function toggleCorruption(id) {
     setSelectedCorruptions((prev) => {
@@ -788,6 +816,29 @@ export default function LiveView() {
     meta?.device ||
     healthStatus.data?.device ||
     'Not connected'
+
+  const isWaitingForBackend =
+    Boolean(backendGate?.configured) && !backendGate?.online && !hasMagicBackendRef.current
+
+  if (isWaitingForBackend) {
+    return (
+      <section
+        data-testid="live-backend-waiting"
+        className="glass-card mx-auto flex min-h-[420px] max-w-2xl flex-col items-center justify-center gap-5 rounded-2xl p-8 text-center sm:p-12"
+      >
+        <h2 className="text-lg font-semibold tracking-tight text-slate-100 sm:text-xl">
+          Vui lòng đợi backend khởi động
+        </h2>
+        <Loader2 className="h-12 w-12 animate-spin text-emerald-400" aria-label="Loading backend" />
+        <p className="max-w-md text-xs leading-relaxed text-slate-400 sm:text-sm">
+          Hệ thống đã gửi thông báo cho quản trị viên để khởi chạy máy chủ GPU trên Google Colab.
+          Trang này sẽ tự động mở khoá ngay khi Cell 3 hoàn tất. Trong lúc chờ, bạn vẫn có thể sử
+          dụng hai tab <strong className="text-emerald-300">Continuous Shift (6 Methods)</strong> và{' '}
+          <strong className="text-sky-300">Fully TTA (7 Methods)</strong>.
+        </p>
+      </section>
+    )
+  }
 
   return (
     <div className={`space-y-5 transition-[padding] duration-200 ${terminalOpen ? 'pb-[290px]' : ''}`}>

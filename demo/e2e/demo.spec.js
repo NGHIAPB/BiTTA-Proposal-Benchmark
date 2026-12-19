@@ -26,7 +26,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
       }
     })
 
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     await expect(page.getByRole('heading', { name: 'BiTTA-Proposal' })).toBeVisible()
     await expect(page.getByText('Test-Time Adaptation Benchmark', { exact: true })).toBeVisible()
@@ -43,7 +43,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
   test('2. Continuous Shift controls, KPIs, 6-method chart, playback & corruption jump', async ({
     page,
   }) => {
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     await expect(page.getByText('64.16%')).toBeVisible()
     await expect(page.getByText('+1.45%').first()).toBeVisible()
@@ -79,7 +79,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
   test('3. Authentic CIFAR-100-C WebP images, prediction filters & inspection modal', async ({
     page,
   }) => {
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     const sampleImgs = page.locator('img[src*="data/images/"]')
     await expect(sampleImgs.first()).toBeVisible()
@@ -111,7 +111,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
   test('4. Fully TTA (7 Methods including MEMO) KPIs, chart & 15x7 table', async ({
     page,
   }) => {
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     await page.getByRole('button', { name: 'Fully TTA (7 Methods)' }).click()
 
@@ -140,7 +140,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     const desktopOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 1
     )
@@ -312,7 +312,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
       })
     })
 
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: /Live GPU Stream/i }).click()
 
     await expect(page.getByText('Real-Time GPU Backend Connection (FastAPI + SSE)')).toBeVisible()
@@ -341,7 +341,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
   test('7. Tiny-ImageNet-C Continuous Replay switches cleanly and loads WebP samples', async ({
     page,
   }) => {
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     await page.getByRole('button', { name: 'Tiny-ImageNet-C (200 classes)' }).click()
 
@@ -362,7 +362,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
   test('8. Fully TTA Per-Corruption Online Replay Stream plays and renders samples', async ({
     page,
   }) => {
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     await page.getByRole('button', { name: 'Fully TTA (7 Methods)' }).click()
     await expect(
@@ -486,7 +486,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
       })
     })
 
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: /Live GPU Stream/i }).click()
     await page.getByLabel('Backend URL').fill('http://127.0.0.1:8000')
 
@@ -557,7 +557,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
       })
     })
 
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: /Live GPU Stream/i }).click()
 
     await expect(page.getByRole('button', { name: 'Food-101 (101 cls)' })).toBeVisible()
@@ -862,5 +862,124 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
 
     expect(consoleErrors).toEqual([])
     expect(pageErrors).toEqual([])
+  })
+
+  test('13. Backend readiness gate notifies admin on offline arrival and auto-unlocks Live tab', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    const consoleErrors = []
+    const pageErrors = []
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message)
+    })
+
+    let backendOnline = false
+    let notifyCount = 0
+
+    await page.addInitScript(() => {
+      window.__BITTA_POLL_MS__ = 300
+    })
+
+    await page.route('**/api/backend-status*', async (route) => {
+      if (backendOnline) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            configured: true,
+            online: true,
+            backend_url: 'https://live-ready.trycloudflare.com',
+            health: {
+              status: 'ok',
+              device: 'cuda:0 (NVIDIA L4)',
+              cuda_available: true,
+              gpu_name: 'NVIDIA L4',
+              weights_available: { '0': true, '1': true, '2': true },
+              supported_corruptions: ['gaussian_noise'],
+              supported_methods: ['bitta_proposal', 'bitta_baseline'],
+            },
+          }),
+        })
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            configured: true,
+            online: false,
+            backend_url: '',
+            health: null,
+          }),
+        })
+      }
+    })
+
+    await page.route('**/api/notify-admin', async (route) => {
+      notifyCount += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ sent: true }),
+      })
+    })
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await expect.poll(() => notifyCount).toBe(1)
+
+    // User can still use Continuous Shift and Fully TTA while backend is offline
+    await expect(page.getByText('64.16%')).toBeVisible()
+    await page.getByRole('button', { name: /Fully TTA \(7 Methods\)/i }).click()
+    await expect(page.getByText('59.96%').first()).toBeVisible()
+
+    // Live GPU Stream shows waiting lock screen and hides controls
+    await page.getByRole('button', { name: /Live GPU Stream/i }).click()
+    await expect(page.getByTestId('live-backend-waiting')).toBeVisible()
+    await expect(page.getByText('Vui lòng đợi backend khởi động')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Start Live Run' })).toHaveCount(0)
+
+    // Flip backend online -> waiting screen disappears automatically
+    backendOnline = true
+    await expect(page.getByTestId('live-backend-waiting')).toBeHidden({ timeout: 5000 })
+    await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Start Live Run' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Start Live Run' })).toBeEnabled()
+    expect(notifyCount).toBe(1)
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+    await context.close()
+
+    // Verify ?admin=1 suppresses admin email notification in a fresh context
+    const adminCtx = await browser.newContext()
+    const adminPage = await adminCtx.newPage()
+    let adminNotifyCount = 0
+    await adminPage.route('**/api/backend-status*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          configured: true,
+          online: false,
+          backend_url: '',
+          health: null,
+        }),
+      })
+    })
+    await adminPage.route('**/api/notify-admin', async (route) => {
+      adminNotifyCount += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ sent: true }),
+      })
+    })
+    await adminPage.goto('/?admin=1', { waitUntil: 'domcontentloaded' })
+    await adminPage.waitForTimeout(400)
+    expect(adminNotifyCount).toBe(0)
+    await adminCtx.close()
   })
 })
