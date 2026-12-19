@@ -830,12 +830,6 @@ export default function LiveView({ backendGate }) {
           Vui lòng đợi backend khởi động
         </h2>
         <Loader2 className="h-12 w-12 animate-spin text-emerald-400" aria-label="Loading backend" />
-        <p className="max-w-md text-xs leading-relaxed text-slate-400 sm:text-sm">
-          Hệ thống đã gửi thông báo cho quản trị viên để khởi chạy máy chủ GPU trên Google Colab.
-          Trang này sẽ tự động mở khoá ngay khi Cell 3 hoàn tất. Trong lúc chờ, bạn vẫn có thể sử
-          dụng hai tab <strong className="text-emerald-300">Continuous Shift (6 Methods)</strong> và{' '}
-          <strong className="text-sky-300">Fully TTA (7 Methods)</strong>.
-        </p>
       </section>
     )
   }
