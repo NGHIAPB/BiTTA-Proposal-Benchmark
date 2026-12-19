@@ -828,6 +828,14 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
       })
     })
 
+    await page.route('**/api/notify-admin', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ sent: false, skipped: 'test_mock' }),
+      })
+    })
+
     await page.goto('/?tab=live&backend=http://127.0.0.1:8000', { waitUntil: 'networkidle' })
     await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
 
@@ -929,18 +937,24 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     })
 
     await page.goto('/', { waitUntil: 'domcontentloaded' })
-    await expect.poll(() => notifyCount).toBe(1)
 
-    // User can still use Continuous Shift and Fully TTA while backend is offline
+    // No email notification before any user interaction
+    await page.waitForTimeout(350)
+    expect(notifyCount).toBe(0)
+
+    // User can still use Continuous Shift and Fully TTA while backend is offline;
+    // first interaction anywhere triggers admin notification once.
     await expect(page.getByText('64.16%')).toBeVisible()
     await page.getByRole('button', { name: /Fully TTA \(7 Methods\)/i }).click()
     await expect(page.getByText('59.96%').first()).toBeVisible()
+    await expect.poll(() => notifyCount).toBe(1)
 
-    // Live GPU Stream shows waiting lock screen and hides controls
+    // Live GPU Stream shows waiting lock screen and hides controls (no duplicate email)
     await page.getByRole('button', { name: /Live GPU Stream/i }).click()
     await expect(page.getByTestId('live-backend-waiting')).toBeVisible()
     await expect(page.getByText('Vui lòng đợi backend khởi động')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Start Live Run' })).toHaveCount(0)
+    expect(notifyCount).toBe(1)
 
     // Flip backend online -> waiting screen disappears automatically
     backendOnline = true
@@ -953,7 +967,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     expect(pageErrors).toEqual([])
     await context.close()
 
-    // Verify ?admin=1 suppresses admin email notification in a fresh context
+    // Verify ?admin=1 suppresses admin email notification even after user interaction
     const adminCtx = await browser.newContext()
     const adminPage = await adminCtx.newPage()
     let adminNotifyCount = 0
@@ -978,6 +992,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
       })
     })
     await adminPage.goto('/?admin=1', { waitUntil: 'domcontentloaded' })
+    await adminPage.getByRole('button', { name: /Fully TTA \(7 Methods\)/i }).click()
     await adminPage.waitForTimeout(400)
     expect(adminNotifyCount).toBe(0)
     await adminCtx.close()

@@ -30,6 +30,7 @@ export default function App() {
   })
   const activeTabRef = useRef(activeTab)
   activeTabRef.current = activeTab
+  const notifyApiAvailableRef = useRef(null) // null=unknown, true=available, false=missing (e.g. local preview)
 
   useEffect(() => {
     let params
@@ -40,7 +41,6 @@ export default function App() {
     }
 
     const hasMagicBackend = Boolean(params?.get('backend'))
-    const isAdmin = params?.get('admin') === '1'
     const gistParam = String(params?.get('gist') || '').trim()
 
     if (hasMagicBackend) {
@@ -65,33 +65,12 @@ export default function App() {
       ? `/api/backend-status?gist=${encodeURIComponent(gistParam)}`
       : '/api/backend-status'
 
-    async function maybeNotifyAdmin() {
-      if (isAdmin) return
-      try {
-        if (sessionStorage.getItem(ADMIN_NOTIFIED_KEY) === '1') return
-        sessionStorage.setItem(ADMIN_NOTIFIED_KEY, '1')
-      } catch {
-        // Ignore sessionStorage restrictions
-      }
-      try {
-        await fetch('/api/notify-admin', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: window.location.href,
-            activeTab: activeTabRef.current,
-          }),
-        })
-      } catch {
-        // Swallow network errors silently
-      }
-    }
-
     async function checkStatus(isInitial) {
       try {
         const res = await fetch(statusUrl, { cache: 'no-store' })
         const contentType = res.headers.get('content-type') || ''
         if (!res.ok || !contentType.includes('application/json')) {
+          notifyApiAvailableRef.current = false
           if (!cancelled && isInitial) {
             setBackendGate({
               configured: false,
@@ -104,6 +83,7 @@ export default function App() {
           return
         }
 
+        notifyApiAvailableRef.current = true
         const data = await res.json()
         if (cancelled) return
 
@@ -121,12 +101,10 @@ export default function App() {
         })
 
         if (configured && !online) {
-          if (isInitial) {
-            maybeNotifyAdmin()
-          }
           pollTimer = setTimeout(() => checkStatus(false), pollMs)
         }
       } catch {
+        notifyApiAvailableRef.current = false
         if (!cancelled && isInitial) {
           setBackendGate({
             configured: false,
@@ -145,6 +123,63 @@ export default function App() {
       cancelled = true
       if (pollTimer) clearTimeout(pollTimer)
     }
+  }, [])
+
+  // Notify admin on the visitor's first interaction anywhere in the app (once per session)
+  useEffect(() => {
+    let isAdmin = false
+    try {
+      isAdmin = new URLSearchParams(window.location.search).get('admin') === '1'
+    } catch {
+      isAdmin = false
+    }
+    if (isAdmin) return
+
+    try {
+      if (sessionStorage.getItem(ADMIN_NOTIFIED_KEY) === '1') return
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+
+    const events = ['pointerdown', 'click', 'keydown', 'touchstart']
+    const listenerOpts = { capture: true, passive: true }
+    let triggered = false
+
+    function cleanup() {
+      for (const evt of events) {
+        window.removeEventListener(evt, onFirstInteraction, listenerOpts)
+      }
+    }
+
+    function onFirstInteraction(ev) {
+      if (triggered) return
+      triggered = true
+      cleanup()
+      if (notifyApiAvailableRef.current === false) return
+      try {
+        if (sessionStorage.getItem(ADMIN_NOTIFIED_KEY) === '1') return
+        sessionStorage.setItem(ADMIN_NOTIFIED_KEY, '1')
+      } catch {
+        // Ignore sessionStorage restrictions
+      }
+      fetch('/api/notify-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: window.location.href,
+          activeTab: activeTabRef.current,
+          interaction: ev?.type || 'interaction',
+        }),
+      }).catch(() => {
+        // Swallow network/404 errors silently
+      })
+    }
+
+    for (const evt of events) {
+      window.addEventListener(evt, onFirstInteraction, listenerOpts)
+    }
+
+    return cleanup
   }, [])
 
   useEffect(() => {
