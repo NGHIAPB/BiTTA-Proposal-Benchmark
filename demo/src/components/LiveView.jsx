@@ -9,6 +9,7 @@ import {
   Gauge,
   Play,
   Radio,
+  RefreshCw,
   Server,
   SlidersHorizontal,
   Square,
@@ -28,6 +29,9 @@ import {
 } from 'recharts'
 
 const STORAGE_KEY = 'bitta_live_backend_url'
+const DEFAULT_GIST_ID = ''
+const BACKEND_GIST_ID = String(import.meta.env.VITE_BACKEND_GIST_ID || DEFAULT_GIST_ID).trim()
+const BACKEND_GIST_FILE = 'live_backend.json'
 
 const ALL_CORRUPTIONS = [
   { id: 'gaussian_noise', short: 'Gauss', name: 'Gaussian Noise' },
@@ -215,6 +219,7 @@ export default function LiveView() {
     }
   })
   const [healthStatus, setHealthStatus] = useState({ state: 'idle', data: null, error: null })
+  const [detectStatus, setDetectStatus] = useState('idle') // idle | detecting
   const [showGuide, setShowGuide] = useState(false)
 
   const [dataset, setDataset] = useState('cifar100')
@@ -261,8 +266,9 @@ export default function LiveView() {
     return boundaries
   }, [history])
 
-  async function handleCheckHealth() {
-    if (!normalizedUrl) {
+  async function checkHealthForUrl(targetUrl) {
+    const cleanUrl = normalizeBaseUrl(targetUrl)
+    if (!cleanUrl) {
       setHealthStatus({
         state: 'error',
         data: null,
@@ -272,7 +278,7 @@ export default function LiveView() {
     }
     setHealthStatus({ state: 'checking', data: null, error: null })
     try {
-      const res = await fetch(`${normalizedUrl}/api/health`)
+      const res = await fetch(`${cleanUrl}/api/health`)
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
       }
@@ -282,6 +288,91 @@ export default function LiveView() {
       setHealthStatus({ state: 'error', data: null, error: err.message || 'Connection failed' })
     }
   }
+
+  async function handleCheckHealth() {
+    await checkHealthForUrl(normalizedUrl)
+  }
+
+  async function handleAutoDetect(gistIdOverride) {
+    const gid = String(gistIdOverride ?? BACKEND_GIST_ID).trim()
+    if (!gid) {
+      setHealthStatus({
+        state: 'error',
+        data: null,
+        error: 'Auto-detect requires VITE_BACKEND_GIST_ID (or use a Magic Link ?tab=live&backend=...).',
+      })
+      return
+    }
+    setDetectStatus('detecting')
+    setHealthStatus({ state: 'checking', data: null, error: null })
+    try {
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gid)}`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/vnd.github+json' },
+      })
+      if (!res.ok) {
+        throw new Error(`GitHub Gist HTTP ${res.status}`)
+      }
+      const data = await res.json()
+      const fileContent = data?.files?.[BACKEND_GIST_FILE]?.content
+      if (!fileContent) {
+        throw new Error(`Missing ${BACKEND_GIST_FILE} in Gist`)
+      }
+      const parsed = JSON.parse(fileContent)
+      const detectedUrl = normalizeBaseUrl(parsed?.backend_url)
+      if (!detectedUrl) {
+        throw new Error('Gist does not contain a valid backend_url')
+      }
+      setBackendUrl(detectedUrl)
+      await checkHealthForUrl(detectedUrl)
+    } catch (err) {
+      setHealthStatus({
+        state: 'error',
+        data: null,
+        error: err.message || 'Auto-detect failed',
+      })
+    } finally {
+      setDetectStatus('idle')
+    }
+  }
+
+  useEffect(() => {
+    let params
+    try {
+      params = new URLSearchParams(window.location.search)
+    } catch {
+      params = null
+    }
+    const magicBackend = params?.get('backend')
+    const gistParam = params?.get('gist')
+
+    if (magicBackend) {
+      const cleanUrl = normalizeBaseUrl(magicBackend)
+      try {
+        window.history.replaceState({}, '', window.location.pathname)
+      } catch {
+        // Ignore history API restrictions
+      }
+      if (cleanUrl) {
+        setBackendUrl(cleanUrl)
+        checkHealthForUrl(cleanUrl)
+      }
+      return
+    }
+
+    const resolvedGistId = String(gistParam || BACKEND_GIST_ID).trim()
+    if (resolvedGistId) {
+      if (gistParam) {
+        try {
+          window.history.replaceState({}, '', window.location.pathname)
+        } catch {
+          // Ignore history API restrictions
+        }
+      }
+      handleAutoDetect(resolvedGistId)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   function toggleCorruption(id) {
     setSelectedCorruptions((prev) => {
@@ -487,6 +578,15 @@ export default function LiveView() {
           />
           <button
             type="button"
+            onClick={() => handleAutoDetect()}
+            disabled={detectStatus === 'detecting'}
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50 sm:text-sm"
+          >
+            <RefreshCw className={`h-4 w-4 ${detectStatus === 'detecting' ? 'animate-spin' : ''}`} />
+            {detectStatus === 'detecting' ? 'Detecting...' : 'Auto-Detect'}
+          </button>
+          <button
+            type="button"
             onClick={handleCheckHealth}
             disabled={healthStatus.state === 'checking'}
             className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50 sm:text-sm"
@@ -511,11 +611,11 @@ export default function LiveView() {
               </li>
               <li>Run Cells 1–3 to start Uvicorn and Cloudflare Tunnel.</li>
               <li>
-                Copy the printed{' '}
-                <code className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
-                  https://*.trycloudflare.com
-                </code>{' '}
-                URL into the field above and click <strong>Check Health</strong>.
+                <strong>Auto-sync (recommended):</strong> add <code className="text-sky-300">GH_GIST_TOKEN</code> &amp;{' '}
+                <code className="text-sky-300">GH_GIST_ID</code> to Colab Secrets so Cell 3 publishes{' '}
+                <code className="text-emerald-300">live_backend.json</code> automatically, and set{' '}
+                <code className="text-sky-300">VITE_BACKEND_GIST_ID</code> on Vercel. Or open the printed{' '}
+                <strong>Magic Link</strong> (<code className="text-emerald-300">?tab=live&amp;backend=...</code>).
               </li>
             </ol>
             <p className="pt-1 font-semibold text-slate-100">Option B — Local Machine:</p>

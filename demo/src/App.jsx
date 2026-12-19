@@ -5,7 +5,17 @@ import FullyView from './components/FullyView'
 import LiveView from './components/LiveView'
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('continuous')
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search)
+      if (params.get('tab') === 'live' || params.get('backend') || params.get('gist')) {
+        return 'live'
+      }
+    } catch {
+      // Ignore invalid URL search
+    }
+    return 'continuous'
+  })
   const [bundle, setBundle] = useState(null)
   const [error, setError] = useState(null)
 

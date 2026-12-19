@@ -584,4 +584,68 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     expect(consoleErrors).toEqual([])
     expect(pageErrors).toEqual([])
   })
+
+  test('11. Live GPU Stream auto-detects backend URL via Magic Link and GitHub Gist API', async ({
+    page,
+  }) => {
+    const consoleErrors = []
+    const pageErrors = []
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message)
+    })
+
+    await page.route('https://api.github.com/gists/demo-gist-id', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          files: {
+            'live_backend.json': {
+              content: JSON.stringify({
+                backend_url: 'https://auto-demo.trycloudflare.com',
+                gpu: 'NVIDIA L4',
+              }),
+            },
+          },
+        }),
+      })
+    })
+
+    await page.route('**/api/health', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          status: 'ok',
+          device: 'cuda:0 (NVIDIA L4)',
+          cuda_available: true,
+          gpu_name: 'NVIDIA L4',
+          weights_available: { '0': true, '1': true, '2': true },
+          supported_corruptions: ['gaussian_noise'],
+          supported_methods: ['bitta_proposal', 'bitta_baseline'],
+        }),
+      })
+    })
+
+    // 1) Magic Link (?tab=live&backend=...)
+    await page.goto('/?tab=live&backend=http://127.0.0.1:8000', { waitUntil: 'networkidle' })
+    await expect(page.getByText('Real-Time GPU Backend Connection (FastAPI + SSE)')).toBeVisible()
+    await expect(page.getByLabel('Backend URL')).toHaveValue('http://127.0.0.1:8000')
+    await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
+    expect(page.url()).not.toContain('backend=')
+
+    // 2) GitHub Gist Auto-Detect (?tab=live&gist=demo-gist-id)
+    await page.goto('/?tab=live&gist=demo-gist-id', { waitUntil: 'networkidle' })
+    await expect(page.getByLabel('Backend URL')).toHaveValue('https://auto-demo.trycloudflare.com')
+    await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
+    expect(page.url()).not.toContain('gist=')
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
 })
