@@ -28,6 +28,18 @@ HF_IMAGENET_C_DATASET = "WNJXYK/TTA-ImageNet-C"
 
 NATURAL_DOMAIN_ID = "field_natural"
 
+PATHMNIST_CLASSES: list[str] = [
+    "adipose",
+    "background",
+    "debris",
+    "lymphocytes",
+    "mucus",
+    "smooth muscle",
+    "normal colon mucosa",
+    "cancer-associated stroma",
+    "colorectal adenocarcinoma epithelium",
+]
+
 PLANTDOC_CLASS_MAPPING: list[tuple[str, str]] = [
     ("Apple Scab Leaf", "Apple___Apple_scab"),
     ("Apple leaf", "Apple___healthy"),
@@ -86,6 +98,7 @@ SUPPORTED_DATASETS = {
         "default_samples": 512,
         "requires_checkpoint": True,
         "shift_mode": "corruptions",
+        "continuous_only": False,
         "category": "benchmark",
     },
     "tiny_imagenet": {
@@ -96,6 +109,7 @@ SUPPORTED_DATASETS = {
         "default_samples": 256,
         "requires_checkpoint": True,
         "shift_mode": "corruptions",
+        "continuous_only": False,
         "category": "benchmark",
     },
     "imagenet_c": {
@@ -106,6 +120,7 @@ SUPPORTED_DATASETS = {
         "default_samples": 256,
         "requires_checkpoint": False,
         "shift_mode": "corruptions",
+        "continuous_only": False,
         "category": "benchmark",
     },
     "food101": {
@@ -116,19 +131,9 @@ SUPPORTED_DATASETS = {
         "default_samples": 256,
         "requires_checkpoint": True,
         "shift_mode": "corruptions",
+        "continuous_only": True,
         "category": "application",
         "hf_repo": "ethz/food101",
-    },
-    "gtsrb": {
-        "id": "gtsrb",
-        "name": "GTSRB Traffic Signs",
-        "num_classes": 43,
-        "img_size": 224,
-        "default_samples": 256,
-        "requires_checkpoint": True,
-        "shift_mode": "corruptions",
-        "category": "application",
-        "hf_repo": "tanganke/gtsrb",
     },
     "resisc45": {
         "id": "resisc45",
@@ -138,6 +143,7 @@ SUPPORTED_DATASETS = {
         "default_samples": 256,
         "requires_checkpoint": True,
         "shift_mode": "corruptions",
+        "continuous_only": True,
         "category": "application",
         "hf_repo": "timm/resisc45",
     },
@@ -149,8 +155,33 @@ SUPPORTED_DATASETS = {
         "default_samples": 512,
         "requires_checkpoint": True,
         "shift_mode": "natural",
+        "continuous_only": True,
         "category": "application",
         "hf_repo": "Project-AgML/plant_doc_classification",
+    },
+    "pathmnist": {
+        "id": "pathmnist",
+        "name": "PathMNIST Medical",
+        "num_classes": 9,
+        "img_size": 224,
+        "default_samples": 256,
+        "requires_checkpoint": True,
+        "shift_mode": "corruptions",
+        "continuous_only": True,
+        "category": "application",
+        "hf_repo": "danjacobellis/pathmnist_224",
+    },
+    "stanford_cars": {
+        "id": "stanford_cars",
+        "name": "Stanford Cars",
+        "num_classes": 196,
+        "img_size": 224,
+        "default_samples": 256,
+        "requires_checkpoint": True,
+        "shift_mode": "corruptions",
+        "continuous_only": True,
+        "category": "application",
+        "hf_repo": "tanganke/stanford_cars",
     },
 }
 
@@ -188,7 +219,10 @@ def get_class_names(dataset: str) -> list[str]:
     if dataset == "plantdoc":
         return [pd_name for pd_name, _ in PLANTDOC_CLASS_MAPPING]
 
-    if dataset in ("food101", "gtsrb", "resisc45"):
+    if dataset == "pathmnist":
+        return list(PATHMNIST_CLASSES)
+
+    if dataset in ("food101", "resisc45", "stanford_cars"):
         meta = SUPPORTED_DATASETS[dataset]
         cls_cache = DEFAULT_CACHE_DIR / f"{dataset}_classes.json"
         if cls_cache.exists():
@@ -212,6 +246,14 @@ def get_class_names(dataset: str) -> list[str]:
         return [f"class_{i}" for i in range(meta["num_classes"])]
 
     raise ValueError(f"Unsupported dataset: {dataset}")
+
+
+def _extract_scalar_label(val) -> int:
+    if isinstance(val, (list, tuple)):
+        return int(val[0])
+    if isinstance(val, np.ndarray):
+        return int(val.reshape(-1)[0])
+    return int(val)
 
 
 def _decode_parquet_image(val) -> np.ndarray:
@@ -508,7 +550,7 @@ def _load_hf_app_dataset_corruption(
         if not is_natural:
             arr = apply_corruption(arr, corruption, corr_rng)
         imgs_list.append(arr)
-        labels_list.append(int(row["label"]))
+        labels_list.append(_extract_scalar_label(row["label"]))
 
     imgs = np.stack(imgs_list, axis=0)
     labels = np.asarray(labels_list, dtype=np.int64)
@@ -534,10 +576,6 @@ def load_corruption_samples(
         return _load_hf_app_dataset_corruption(
             "food101", "ethz/food101", "validation", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
         )
-    if dataset == "gtsrb":
-        return _load_hf_app_dataset_corruption(
-            "gtsrb", "tanganke/gtsrb", "test", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
-        )
     if dataset == "resisc45":
         return _load_hf_app_dataset_corruption(
             "resisc45", "timm/resisc45", "test", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
@@ -545,5 +583,13 @@ def load_corruption_samples(
     if dataset == "plantdoc":
         return _load_hf_app_dataset_corruption(
             "plantdoc", "Project-AgML/plant_doc_classification", "train", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
+        )
+    if dataset == "pathmnist":
+        return _load_hf_app_dataset_corruption(
+            "pathmnist", "danjacobellis/pathmnist_224", "test", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
+        )
+    if dataset == "stanford_cars":
+        return _load_hf_app_dataset_corruption(
+            "stanford_cars", "tanganke/stanford_cars", "test", corruption, n_samples, seed=seed, shuffle=shuffle, cache_dir=cache_dir
         )
     raise ValueError(f"Unsupported dataset: {dataset}")

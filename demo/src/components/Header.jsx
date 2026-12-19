@@ -20,8 +20,7 @@ export default function Header({ activeTab, onTabChange }) {
               </span>
             </div>
             <p className="text-xs text-slate-400 sm:text-sm">
-              Test-Time Adaptation Benchmark on{' '}
-              <span className="font-medium text-slate-200">CIFAR-100-C · Tiny-ImageNet-C · ImageNet-C</span> (ResNet-18)
+              Test-Time Adaptation Benchmark
             </p>
           </div>
         </div>

@@ -57,6 +57,7 @@ const LIVE_DATASETS = [
     label: 'CIFAR-100-C (100 cls)',
     group: 'benchmark',
     shiftMode: 'corruptions',
+    continuousOnly: false,
     defaultSamples: 512,
     hparams: '32×32 · E=3 · lr=1e-4 · dropout=0.3 · MC=4 · restore=0',
     requiresCkpt: true,
@@ -68,6 +69,7 @@ const LIVE_DATASETS = [
     label: 'Tiny-ImageNet-C (200 cls)',
     group: 'benchmark',
     shiftMode: 'corruptions',
+    continuousOnly: false,
     defaultSamples: 256,
     hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01',
     requiresCkpt: true,
@@ -79,6 +81,7 @@ const LIVE_DATASETS = [
     label: 'ImageNet-C (1,000 cls)',
     group: 'benchmark',
     shiftMode: 'corruptions',
+    continuousOnly: false,
     defaultSamples: 256,
     hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (torchvision IMAGENET1K_V1)',
     requiresCkpt: false,
@@ -90,21 +93,11 @@ const LIVE_DATASETS = [
     label: 'Food-101 (101 cls)',
     group: 'application',
     shiftMode: 'corruptions',
+    continuousOnly: true,
     defaultSamples: 256,
-    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (ethz/food101)',
+    hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (ethz/food101)',
     requiresCkpt: true,
     ckptFolder: 'food101',
-  },
-  {
-    id: 'gtsrb',
-    shortName: 'GTSRB',
-    label: 'GTSRB Signs (43 cls)',
-    group: 'application',
-    shiftMode: 'corruptions',
-    defaultSamples: 256,
-    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (tanganke/gtsrb)',
-    requiresCkpt: true,
-    ckptFolder: 'gtsrb',
   },
   {
     id: 'resisc45',
@@ -112,8 +105,9 @@ const LIVE_DATASETS = [
     label: 'RESISC45 Satellite (45 cls)',
     group: 'application',
     shiftMode: 'corruptions',
+    continuousOnly: true,
     defaultSamples: 256,
-    hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (timm/resisc45)',
+    hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (timm/resisc45)',
     requiresCkpt: true,
     ckptFolder: 'resisc45',
   },
@@ -123,10 +117,35 @@ const LIVE_DATASETS = [
     label: 'PlantVillage → PlantDoc (28 cls)',
     group: 'application',
     shiftMode: 'natural',
+    continuousOnly: true,
     defaultSamples: 512,
-    hparams: '224×224 · Natural Lab → Field Shift · E=5 · lr=5e-5 · dropout=0.1 · MC=2',
+    hparams: '224×224 · Continuous Only · Natural Lab → Field Shift · E=5 · lr=5e-5 · dropout=0.1 · MC=2',
     requiresCkpt: true,
     ckptFolder: 'plantvillage',
+  },
+  {
+    id: 'pathmnist',
+    shortName: 'PathMNIST',
+    label: 'PathMNIST Medical (9 cls)',
+    group: 'application',
+    shiftMode: 'corruptions',
+    continuousOnly: true,
+    defaultSamples: 256,
+    hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (danjacobellis/pathmnist_224)',
+    requiresCkpt: true,
+    ckptFolder: 'pathmnist',
+  },
+  {
+    id: 'stanford_cars',
+    shortName: 'Stanford Cars',
+    label: 'Stanford Cars (196 cls)',
+    group: 'application',
+    shiftMode: 'corruptions',
+    continuousOnly: true,
+    defaultSamples: 256,
+    hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (tanganke/stanford_cars)',
+    requiresCkpt: true,
+    ckptFolder: 'stanford_cars',
   },
 ]
 
@@ -289,9 +308,10 @@ export default function LiveView() {
   function handleSelectDataset(ds) {
     setDataset(ds.id)
     setSamplesPerCorruption(ds.defaultSamples)
-    if (ds.shiftMode === 'natural') {
-      setResetPerCorruption(true)
-    } else if (selectedCorruptions.length === 0) {
+    if (ds.continuousOnly) {
+      setResetPerCorruption(false)
+    }
+    if (ds.shiftMode !== 'natural' && selectedCorruptions.length === 0) {
       setSelectedCorruptions(DEFAULT_CORRUPTIONS)
     }
   }
@@ -321,7 +341,7 @@ export default function LiveView() {
       samples_per_corruption: String(samplesPerCorruption),
       methods: 'bitta_proposal,bitta_baseline',
       seed: String(seed),
-      reset_per_corruption: String(isNatural ? true : resetPerCorruption),
+      reset_per_corruption: String(activeDsMeta.continuousOnly ? false : resetPerCorruption),
     })
 
     const es = new EventSource(`${normalizedUrl}/api/live/stream?${params.toString()}`)
@@ -391,6 +411,7 @@ export default function LiveView() {
 
   const activeDsMeta = LIVE_DATASETS.find((d) => d.id === dataset) || LIVE_DATASETS[0]
   const isNaturalDataset = activeDsMeta.shiftMode === 'natural'
+  const isContinuousOnly = Boolean(activeDsMeta.continuousOnly)
   const totalDomainsSelected = isNaturalDataset ? 1 : selectedCorruptions.length
   const propMetric = latestBatch?.metrics?.bitta_proposal || null
   const baseMetric = latestBatch?.metrics?.bitta_baseline || null
@@ -478,7 +499,7 @@ export default function LiveView() {
         {showGuide && (
           <div className="mt-3 rounded-xl border border-slate-700/70 bg-slate-950/60 p-3.5 text-xs text-slate-300 space-y-1.5">
             <p className="font-semibold text-slate-100">
-              Option A — Google Colab T4 GPU (Recommended):
+              Option A — Google Colab L4 GPU (Recommended):
             </p>
             <ol className="list-decimal pl-5 space-y-1 text-slate-300">
               <li>
@@ -486,7 +507,7 @@ export default function LiveView() {
                 <code className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
                   demo/colab/BiTTA_Live_GPU_Backend.ipynb
                 </code>{' '}
-                in Google Colab with GPU runtime (<code className="text-sky-300">T4 GPU</code>).
+                in Google Colab with GPU runtime (<code className="text-sky-300">L4 GPU</code>).
               </li>
               <li>Run Cells 1–3 to start Uvicorn and Cloudflare Tunnel.</li>
               <li>
@@ -673,20 +694,21 @@ export default function LiveView() {
             <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
               <button
                 type="button"
-                disabled={isRunning || isNaturalDataset}
+                disabled={isRunning}
                 onClick={() => setResetPerCorruption(false)}
                 className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 ${
-                  !resetPerCorruption ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
+                  !resetPerCorruption || isContinuousOnly ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
                 }`}
               >
                 Continuous Shift
               </button>
               <button
                 type="button"
-                disabled={isRunning}
+                disabled={isRunning || isContinuousOnly}
+                title={isContinuousOnly ? 'Continuous Shift only for application datasets' : undefined}
                 onClick={() => setResetPerCorruption(true)}
-                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                  resetPerCorruption ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
+                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  resetPerCorruption && !isContinuousOnly ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
                 }`}
               >
                 Fully TTA

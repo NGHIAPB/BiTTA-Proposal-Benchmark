@@ -29,6 +29,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     await page.goto('/', { waitUntil: 'networkidle' })
 
     await expect(page.getByRole('heading', { name: 'BiTTA-Proposal' })).toBeVisible()
+    await expect(page.getByText('Test-Time Adaptation Benchmark', { exact: true })).toBeVisible()
     await expect(page.getByText('Verified Log Replay · Severity 5')).toBeVisible()
 
     expect(dataStatuses.continuous).toBe(200)
@@ -505,7 +506,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     expect(pageErrors).toEqual([])
   })
 
-  test('10. Live GPU Stream renders 4 new Application datasets & Natural Shift PlantDoc mode', async ({
+  test('10. Live GPU Stream renders 5 Application datasets (no GTSRB), Continuous Only & PlantDoc', async ({
     page,
   }) => {
     const consoleErrors = []
@@ -530,8 +531,8 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
           num_classes: 28,
           img_size: 224,
           seed: 0,
-          reset_per_corruption: true,
-          setting: 'Fully TTA',
+          reset_per_corruption: false,
+          setting: 'Continuous Shift',
           corruptions: ['field_natural'],
           methods: ['bitta_proposal', 'bitta_baseline'],
           samples_per_corruption: 512,
@@ -560,14 +561,17 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     await page.getByRole('button', { name: /Live GPU Stream/i }).click()
 
     await expect(page.getByRole('button', { name: 'Food-101 (101 cls)' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'GTSRB Signs (43 cls)' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'GTSRB Signs (43 cls)' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'RESISC45 Satellite (45 cls)' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'PlantVillage → PlantDoc (28 cls)' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'PathMNIST Medical (9 cls)' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Stanford Cars (196 cls)' })).toBeVisible()
 
     await page.getByRole('button', { name: 'PlantVillage → PlantDoc (28 cls)' }).click()
     await expect(
       page.getByText('Natural Domain Shift: PlantVillage (Lab) → PlantDoc (Field, 28 matched classes)')
     ).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Fully TTA', exact: true })).toBeDisabled()
 
     await page.getByLabel('Backend URL').fill('http://127.0.0.1:8000')
     await page.getByRole('button', { name: 'Start Live Run' }).click()
@@ -575,7 +579,7 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     await expect(page.getByText('Completed in 0.1s')).toBeVisible()
     expect(capturedStreamUrl).toContain('dataset=plantdoc')
     expect(capturedStreamUrl).toContain('corruptions=field_natural')
-    expect(capturedStreamUrl).toContain('reset_per_corruption=true')
+    expect(capturedStreamUrl).toContain('reset_per_corruption=false')
 
     expect(consoleErrors).toEqual([])
     expect(pageErrors).toEqual([])

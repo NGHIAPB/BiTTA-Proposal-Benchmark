@@ -60,7 +60,10 @@ def health():
 @app.get("/api/live/stream")
 async def live_stream(
     request: Request,
-    dataset: str = Query(default="cifar100", description="cifar100 | tiny_imagenet | imagenet_c"),
+    dataset: str = Query(
+        default="cifar100",
+        description="cifar100 | tiny_imagenet | imagenet_c | food101 | resisc45 | plantdoc | pathmnist | stanford_cars",
+    ),
     corruptions: str = Query(
         default="gaussian_noise,shot_noise,defocus_blur,snow",
         description="Comma-separated list of corruption IDs",
@@ -76,6 +79,9 @@ async def live_stream(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
         )
+
+    if SUPPORTED_DATASETS[dataset].get("continuous_only"):
+        reset_per_corruption = False
 
     corr_list = [c.strip() for c in corruptions.split(",") if c.strip()]
     method_list = [m.strip() for m in methods.split(",") if m.strip()]

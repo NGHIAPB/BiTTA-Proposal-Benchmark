@@ -76,12 +76,14 @@ def get_checkpoint_path(dataset: str, seed: int) -> Path | None:
         return REPO_ROOT / "pretrained_weights" / "tiny-imagenet" / f"cp_last_{seed}.pth.tar"
     if dataset == "food101":
         return REPO_ROOT / "pretrained_weights" / "food101" / f"cp_last_{seed}.pth.tar"
-    if dataset == "gtsrb":
-        return REPO_ROOT / "pretrained_weights" / "gtsrb" / f"cp_last_{seed}.pth.tar"
     if dataset == "resisc45":
         return REPO_ROOT / "pretrained_weights" / "resisc45" / f"cp_last_{seed}.pth.tar"
     if dataset == "plantdoc":
         return REPO_ROOT / "pretrained_weights" / "plantvillage" / f"cp_last_{seed}.pth.tar"
+    if dataset == "pathmnist":
+        return REPO_ROOT / "pretrained_weights" / "pathmnist" / f"cp_last_{seed}.pth.tar"
+    if dataset == "stanford_cars":
+        return REPO_ROOT / "pretrained_weights" / "stanford_cars" / f"cp_last_{seed}.pth.tar"
     if dataset == "imagenet_c":
         return None
     raise ValueError(f"Unsupported dataset: {dataset}")
@@ -116,7 +118,7 @@ def _build_method_args(dataset: str, method_id: str, seed: int):
         n_dropouts = "2"
         restoration_factor = "0.01"
         base_opt = copy.deepcopy(conf.TINYIMAGENET_C)
-    elif dataset in ("food101", "gtsrb", "resisc45", "plantdoc"):
+    elif dataset in ("food101", "resisc45", "plantdoc", "pathmnist", "stanford_cars"):
         src_dataset = "tiny-imagenet"
         model_name = "resnet18_pretrained"
         epoch = "5"
@@ -269,6 +271,8 @@ def stream_live_run(
     total_batches = batches_per_corr * len(corruptions)
     total_images = total_batches * BATCH_SIZE
     ds_meta = SUPPORTED_DATASETS[dataset]
+    if ds_meta.get("continuous_only"):
+        reset_per_corruption = False
 
     if not _RUN_LOCK.acquire(blocking=False):
         yield ("error", {"message": "Another live TTA run is already active on this server. Please stop it or wait."})

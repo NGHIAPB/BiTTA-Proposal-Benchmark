@@ -43,14 +43,22 @@ def test_health_endpoint():
         "tiny_imagenet",
         "imagenet_c",
         "food101",
-        "gtsrb",
         "resisc45",
         "plantdoc",
+        "pathmnist",
+        "stanford_cars",
     }
     assert body["datasets"]["imagenet_c"]["num_classes"] == 1000
     assert body["datasets"]["imagenet_c"]["requires_checkpoint"] is False
+    assert body["datasets"]["cifar100"]["continuous_only"] is False
+    assert body["datasets"]["tiny_imagenet"]["continuous_only"] is False
+    assert body["datasets"]["imagenet_c"]["continuous_only"] is False
+    for app_ds in ("food101", "resisc45", "plantdoc", "pathmnist", "stanford_cars"):
+        assert body["datasets"][app_ds]["continuous_only"] is True
     assert body["datasets"]["plantdoc"]["num_classes"] == 28
     assert body["datasets"]["plantdoc"]["valid_domains"] == ["field_natural"]
+    assert body["datasets"]["pathmnist"]["num_classes"] == 9
+    assert body["datasets"]["stanford_cars"]["num_classes"] == 196
 
 
 def test_live_stream_sse_real_bitta():
@@ -232,6 +240,14 @@ def test_imagenet_c_parquet_loader_stratified_and_cached(tmp_path, monkeypatch):
     assert np.array_equal(lbls1, lbls2)
 
 
+def test_extract_scalar_label_handles_list_and_array():
+    from demo.backend.dataset_loader import _extract_scalar_label
+
+    assert _extract_scalar_label(8) == 8
+    assert _extract_scalar_label([8]) == 8
+    assert _extract_scalar_label(np.array([8])) == 8
+
+
 def test_corruptions_all_15_valid():
     from demo.backend.corruptions import apply_corruption
     from demo.backend.dataset_loader import CORRUPTIONS_15
@@ -306,7 +322,8 @@ def test_live_stream_sse_plantdoc_natural_shift(tmp_path, monkeypatch):
     meta = events[0][1]
     assert meta["dataset"] == "plantdoc"
     assert meta["num_classes"] == 28
-    assert meta["setting"] == "Fully TTA"
+    assert meta["reset_per_corruption"] is False
+    assert meta["setting"] == "Continuous Shift"
     assert meta["corruptions"] == ["field_natural"]
     batch_payload = events[1][1]
     assert batch_payload["corruption"] == "field_natural"

@@ -1,10 +1,11 @@
-"""Fast source-model fine-tuning for the 4 Real-World Application Live GPU datasets.
+"""Fast source-model fine-tuning for the 5 Real-World Application Live GPU datasets.
 
 Trains ResNetDropout18 (ImageNet-1K initialized) on:
-  - food101      (ethz/food101, 101 classes)
-  - gtsrb        (tanganke/gtsrb, 43 classes)
-  - resisc45     (timm/resisc45, 45 classes)
-  - plantvillage (BrandonFors/Plant-Diseases-PlantVillage-Dataset, 28-class subset aligned 1-to-1 with PlantDoc)
+  - food101       (ethz/food101, 101 classes)
+  - resisc45      (timm/resisc45, 45 classes)
+  - plantvillage  (BrandonFors/Plant-Diseases-PlantVillage-Dataset, 28-class subset aligned 1-to-1 with PlantDoc)
+  - pathmnist     (danjacobellis/pathmnist_224, 9 classes, medical histology)
+  - stanford_cars (tanganke/stanford_cars, 196 classes)
 
 Checkpoints are saved as raw state_dicts (strict=True compatible with src/learner/dnn.py) to:
   <output_dir>/<dataset>/cp_last_<seed>.pth.tar
@@ -36,7 +37,7 @@ if str(SRC_DIR) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from demo.backend.dataset_loader import PLANTDOC_CLASS_MAPPING
+from demo.backend.dataset_loader import PLANTDOC_CLASS_MAPPING, _extract_scalar_label
 from models.ResNet import ResNetDropout18
 
 _IMAGENET_MEAN = [0.485, 0.456, 0.406]
@@ -50,14 +51,6 @@ DATASET_SPECS = {
         "num_classes": 101,
         "default_epochs": 5,
         "allow_hflip": True,
-    },
-    "gtsrb": {
-        "hf_repo": "tanganke/gtsrb",
-        "train_split": "train",
-        "eval_split": "test",
-        "num_classes": 43,
-        "default_epochs": 5,
-        "allow_hflip": False,  # Do not flip directional traffic signs
     },
     "resisc45": {
         "hf_repo": "timm/resisc45",
@@ -73,6 +66,22 @@ DATASET_SPECS = {
         "eval_split": "test",
         "num_classes": len(PLANTDOC_CLASS_MAPPING),
         "default_epochs": 5,
+        "allow_hflip": True,
+    },
+    "pathmnist": {
+        "hf_repo": "danjacobellis/pathmnist_224",
+        "train_split": "train",
+        "eval_split": "test",
+        "num_classes": 9,
+        "default_epochs": 4,
+        "allow_hflip": True,
+    },
+    "stanford_cars": {
+        "hf_repo": "tanganke/stanford_cars",
+        "train_split": "train",
+        "eval_split": "test",
+        "num_classes": 196,
+        "default_epochs": 15,
         "allow_hflip": True,
     },
 }
@@ -95,7 +104,7 @@ class _HFTorchDataset(Dataset):
         if not isinstance(img, Image.Image):
             img = Image.open(io.BytesIO(img["bytes"] if isinstance(img, dict) else img))
         img = img.convert("RGB")
-        lbl = int(row["label"])
+        lbl = _extract_scalar_label(row["label"])
         if self.label_remap is not None:
             lbl = self.label_remap[lbl]
         return self.transform(img), lbl
@@ -147,12 +156,18 @@ def train_single_dataset(
     output_dir: Path,
     seed: int = 0,
     epochs: int | None = None,
-    batch_size: int = 64,
-    lr: float = 3e-4,
+    batch_size: int = 256,
+    lr: float = 6e-4,
     max_train_samples: int = 0,
-    num_workers: int = 2,
+    num_workers: int = 8,
+    overwrite: bool = False,
 ) -> Path:
     spec = DATASET_SPECS[name]
+    out_path = output_dir / name / f"cp_last_{seed}.pth.tar"
+    if out_path.exists() and not overwrite:
+        print(f"[SKIP] {name}: checkpoint already exists at {out_path} (pass --overwrite to retrain)")
+        return out_path
+
     n_epochs = epochs if epochs is not None and epochs > 0 else spec["default_epochs"]
     num_classes = spec["num_classes"]
 
@@ -203,6 +218,7 @@ def train_single_dataset(
         shuffle=True,
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),
+        drop_last=(len(train_ds) > batch_size),
     )
     eval_loader = DataLoader(
         eval_ds,
@@ -263,14 +279,15 @@ def main():
         "--dataset",
         type=str,
         default="all",
-        choices=["food101", "gtsrb", "resisc45", "plantvillage", "all"],
+        choices=["food101", "resisc45", "plantvillage", "pathmnist", "stanford_cars", "all"],
     )
     parser.add_argument("--epochs", type=int, default=0, help="Override epochs (>0); 0 uses per-dataset default.")
-    parser.add_argument("--batch_size", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--batch_size", type=int, default=256)
+    parser.add_argument("--lr", type=float, default=6e-4)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max_train_samples", type=int, default=0)
-    parser.add_argument("--num_workers", type=int, default=2)
+    parser.add_argument("--num_workers", type=int, default=8)
+    parser.add_argument("--overwrite", action="store_true", help="Retrain even if cp_last_<seed>.pth.tar already exists.")
     parser.add_argument("--output_dir", type=Path, default=REPO_ROOT / "pretrained_weights")
     args = parser.parse_args()
 
@@ -285,6 +302,7 @@ def main():
             lr=args.lr,
             max_train_samples=args.max_train_samples,
             num_workers=args.num_workers,
+            overwrite=args.overwrite,
         )
 
 
