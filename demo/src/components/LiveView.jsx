@@ -72,6 +72,13 @@ const LIVE_DATASETS = [
     hparams: '32×32 · E=3 · lr=1e-4 · dropout=0.3 · MC=4 · restore=0',
     requiresCkpt: true,
     ckptFolder: 'cifar100',
+    tooltip: {
+      title: 'CIFAR-100-C',
+      domainBadge: 'Chuẩn benchmark',
+      description:
+        'Ảnh vật thể tự nhiên 100 lớp chịu 15 kiểu nhiễu mức 5. Nhiều lớp giúp thể hiện rõ lợi thế chọn mẫu theo entropy nhị phân của BiTTA-Proposal.',
+      chips: ['100 lớp', '32×32 px', '15 nhiễu mức 5', 'Continuous & Fully TTA'],
+    },
   },
   {
     id: 'tiny_imagenet',
@@ -84,6 +91,13 @@ const LIVE_DATASETS = [
     hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01',
     requiresCkpt: true,
     ckptFolder: 'tiny-imagenet',
+    tooltip: {
+      title: 'Tiny-ImageNet-C',
+      domainBadge: 'Chuẩn benchmark',
+      description:
+        'Tập con 200 lớp của ImageNet với 15 kiểu nhiễu mức 5. Độ khó cao hơn CIFAR-100-C, phù hợp kiểm chứng thích nghi liên tục trên bài toán nhiều lớp.',
+      chips: ['200 lớp', '224×224 px', '15 nhiễu mức 5', 'Continuous & Fully TTA'],
+    },
   },
   {
     id: 'imagenet_c',
@@ -96,6 +110,13 @@ const LIVE_DATASETS = [
     hparams: '224×224 · E=5 · lr=5e-5 · dropout=0.1 · MC=2 · restore=0.01 (torchvision IMAGENET1K_V1)',
     requiresCkpt: false,
     ckptFolder: null,
+    tooltip: {
+      title: 'ImageNet-C',
+      domainBadge: 'Chuẩn quy mô lớn',
+      description:
+        'Bộ chuẩn 1.000 lớp dùng trực tiếp trọng số ResNet-18 tiền huấn luyện (không cần checkpoint riêng), đánh giá khả năng thích nghi ở quy mô lớp lớn.',
+      chips: ['1.000 lớp', '224×224 px', '15 nhiễu mức 5', 'Continuous & Fully TTA'],
+    },
   },
   {
     id: 'food101',
@@ -108,6 +129,13 @@ const LIVE_DATASETS = [
     hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (ethz/food101)',
     requiresCkpt: true,
     ckptFolder: 'food101',
+    tooltip: {
+      title: 'Food-101',
+      domainBadge: 'Ứng dụng · Ẩm thực',
+      description:
+        'Phân loại 101 món ăn thực tế ngoài benchmark khoá luận với độ tương đồng hình ảnh cao giữa các món, kiểm chứng tính tổng quát của phương pháp.',
+      chips: ['101 lớp', '224×224 px', 'Nhiễu tổng hợp', 'Chỉ Continuous'],
+    },
   },
   {
     id: 'resisc45',
@@ -120,6 +148,13 @@ const LIVE_DATASETS = [
     hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (timm/resisc45)',
     requiresCkpt: true,
     ckptFolder: 'resisc45',
+    tooltip: {
+      title: 'RESISC45 Satellite',
+      domainBadge: 'Ứng dụng · Viễn thám',
+      description:
+        'Ảnh vệ tinh và viễn thám 45 loại địa hình/công trình có góc nhìn từ trên cao, rất khác biệt về phân phối so với ảnh tự nhiên thông thường.',
+      chips: ['45 lớp', '224×224 px', 'Nhiễu tổng hợp', 'Chỉ Continuous'],
+    },
   },
   {
     id: 'plantdoc',
@@ -132,6 +167,13 @@ const LIVE_DATASETS = [
     hparams: '224×224 · Continuous Only · Natural Lab → Field Shift · E=5 · lr=5e-5 · dropout=0.1 · MC=2',
     requiresCkpt: true,
     ckptFolder: 'plantvillage',
+    tooltip: {
+      title: 'PlantVillage → PlantDoc',
+      domainBadge: 'Ứng dụng · Nông nghiệp',
+      description:
+        'Dịch chuyển miền tự nhiên từ ảnh lá bệnh chụp phòng thí nghiệm sang ảnh ngoài thực địa (28 lớp khớp), không dùng nhiễu nhân tạo.',
+      chips: ['28 lớp khớp', '224×224 px', 'Dịch chuyển tự nhiên', 'Chỉ Continuous'],
+    },
   },
   {
     id: 'pathmnist',
@@ -144,6 +186,13 @@ const LIVE_DATASETS = [
     hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (danjacobellis/pathmnist_224)',
     requiresCkpt: true,
     ckptFolder: 'pathmnist',
+    tooltip: {
+      title: 'PathMNIST Medical',
+      domainBadge: 'Ứng dụng · Y tế',
+      description:
+        'Ảnh mô bệnh học ung thư đại trực tràng gồm 9 loại mô (MedMNIST), kiểm chứng khả năng thích nghi thời điểm kiểm thử trong miền y sinh.',
+      chips: ['9 lớp mô bệnh học', '224×224 px', 'Nhiễu tổng hợp', 'Chỉ Continuous'],
+    },
   },
   {
     id: 'stanford_cars',
@@ -156,6 +205,13 @@ const LIVE_DATASETS = [
     hparams: '224×224 · Continuous Only · E=5 · lr=5e-5 · dropout=0.1 · MC=2 (tanganke/stanford_cars)',
     requiresCkpt: true,
     ckptFolder: 'stanford_cars',
+    tooltip: {
+      title: 'Stanford Cars',
+      domainBadge: 'Ứng dụng · Fine-Grained',
+      description:
+        'Phân loại chi tiết 196 dòng xe ô tô theo hãng, mẫu và năm sản xuất — bài toán phân biệt tinh (fine-grained) có độ nhiễu biên lớp cao.',
+      chips: ['196 lớp fine-grained', '224×224 px', 'Nhiễu tổng hợp', 'Chỉ Continuous'],
+    },
   },
 ]
 
@@ -317,11 +373,51 @@ export default function LiveView({ backendGate }) {
   const [runHistory, setRunHistory] = useState(() => loadRunHistory())
   const [selectedRunId, setSelectedRunId] = useState(null)
   const [activeRunPreview, setActiveRunPreview] = useState(null)
+  const [hoveredDataset, setHoveredDataset] = useState(null)
 
   const eventSourceRef = useRef(null)
   const logIdRef = useRef(0)
   const terminalOpenRef = useRef(false)
   const activeRunRef = useRef(null)
+
+  function showDatasetTooltip(ds, element) {
+    if (!ds?.tooltip || !element) return
+    const rect = element.getBoundingClientRect()
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1024
+    const halfWidth = Math.min(165, (viewportW - 24) / 2)
+    const rawCenterX = rect.left + rect.width / 2
+    const clampedX = Math.max(halfWidth + 12, Math.min(viewportW - halfWidth - 12, rawCenterX))
+    const arrowOffset = Math.max(
+      -halfWidth + 18,
+      Math.min(halfWidth - 18, rawCenterX - clampedX)
+    )
+    setHoveredDataset({
+      ds,
+      clampedX,
+      topY: rect.top,
+      arrowOffset,
+    })
+  }
+
+  function hideDatasetTooltip() {
+    setHoveredDataset(null)
+  }
+
+  useEffect(() => {
+    if (!hoveredDataset) return
+    const dismiss = () => setHoveredDataset(null)
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') dismiss()
+    }
+    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('resize', dismiss)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [hoveredDataset])
 
   useEffect(() => {
     terminalOpenRef.current = terminalOpen
@@ -974,20 +1070,30 @@ export default function LiveView({ backendGate }) {
               <div className="flex flex-wrap gap-1.5">
                 {LIVE_DATASETS.filter((d) => d.group === 'benchmark').map((ds) => {
                   const active = dataset === ds.id
+                  const isHovered = hoveredDataset?.ds?.id === ds.id
                   return (
-                    <button
+                    <span
                       key={ds.id}
-                      type="button"
-                      disabled={isRunning}
-                      onClick={() => handleSelectDataset(ds)}
-                      className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
-                        active
-                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
-                          : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
-                      }`}
+                      className="inline-flex"
+                      onMouseEnter={(e) => showDatasetTooltip(ds, e.currentTarget)}
+                      onMouseLeave={hideDatasetTooltip}
                     >
-                      {ds.label}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => handleSelectDataset(ds)}
+                        onFocus={(e) => showDatasetTooltip(ds, e.currentTarget)}
+                        onBlur={hideDatasetTooltip}
+                        aria-describedby={isHovered ? 'live-dataset-tooltip' : undefined}
+                        className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                          active
+                            ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                            : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {ds.label}
+                      </button>
+                    </span>
                   )
                 })}
               </div>
@@ -998,20 +1104,30 @@ export default function LiveView({ backendGate }) {
               <div className="flex flex-wrap gap-1.5">
                 {LIVE_DATASETS.filter((d) => d.group === 'application').map((ds) => {
                   const active = dataset === ds.id
+                  const isHovered = hoveredDataset?.ds?.id === ds.id
                   return (
-                    <button
+                    <span
                       key={ds.id}
-                      type="button"
-                      disabled={isRunning}
-                      onClick={() => handleSelectDataset(ds)}
-                      className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
-                        active
-                          ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
-                          : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
-                      }`}
+                      className="inline-flex"
+                      onMouseEnter={(e) => showDatasetTooltip(ds, e.currentTarget)}
+                      onMouseLeave={hideDatasetTooltip}
                     >
-                      {ds.label}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => handleSelectDataset(ds)}
+                        onFocus={(e) => showDatasetTooltip(ds, e.currentTarget)}
+                        onBlur={hideDatasetTooltip}
+                        aria-describedby={isHovered ? 'live-dataset-tooltip' : undefined}
+                        className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                          active
+                            ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                            : 'border-slate-700/70 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {ds.label}
+                      </button>
+                    </span>
                   )
                 })}
               </div>
@@ -1523,6 +1639,63 @@ export default function LiveView({ backendGate }) {
         isRunning={isRunning}
         currentPhase={livePhase}
       />
+
+      {hoveredDataset && (
+        <div
+          id="live-dataset-tooltip"
+          role="tooltip"
+          data-testid="dataset-hover-tooltip"
+          style={{
+            left: `${hoveredDataset.clampedX}px`,
+            top: `${hoveredDataset.topY - 10}px`,
+          }}
+          className={`pointer-events-none fixed z-50 w-[330px] max-w-[calc(100vw-24px)] -translate-x-1/2 -translate-y-full rounded-xl border bg-slate-900/95 p-3.5 text-left shadow-2xl backdrop-blur-md ${
+            hoveredDataset.ds.group === 'benchmark'
+              ? 'border-emerald-500/45'
+              : 'border-sky-500/45'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-100 sm:text-[13px]">
+              {hoveredDataset.ds.tooltip.title}
+            </span>
+            <span
+              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                hoveredDataset.ds.group === 'benchmark'
+                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                  : 'border-sky-500/35 bg-sky-500/15 text-sky-300'
+              }`}
+            >
+              {hoveredDataset.ds.tooltip.domainBadge}
+            </span>
+          </div>
+
+          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">
+            {hoveredDataset.ds.tooltip.description}
+          </p>
+
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {hoveredDataset.ds.tooltip.chips.map((chip) => (
+              <span
+                key={chip}
+                className="rounded-md border border-slate-700/80 bg-slate-800/80 px-2 py-0.5 font-mono-num text-[10px] text-slate-200"
+              >
+                {chip}
+              </span>
+            ))}
+          </div>
+
+          <span
+            aria-hidden="true"
+            style={{ left: `calc(50% + ${hoveredDataset.arrowOffset}px)` }}
+            className={`absolute -bottom-1.5 h-3 w-3 -translate-x-1/2 rotate-45 border-r border-b bg-slate-900/95 ${
+              hoveredDataset.ds.group === 'benchmark'
+                ? 'border-emerald-500/45'
+                : 'border-sky-500/45'
+            }`}
+          />
+        </div>
+      )}
     </div>
   )
 }

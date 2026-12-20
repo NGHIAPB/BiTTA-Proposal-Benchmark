@@ -997,4 +997,49 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     expect(adminNotifyCount).toBe(0)
     await adminCtx.close()
   })
+
+  test('14. Live GPU Stream dataset hover tooltip displays Vietnamese details above buttons', async ({
+    page,
+  }) => {
+    const consoleErrors = []
+    const pageErrors = []
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message)
+    })
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: /Live GPU Stream/i }).click()
+
+    const tooltip = page.getByTestId('dataset-hover-tooltip')
+    await expect(tooltip).toBeHidden()
+
+    const cifarBtn = page.getByRole('button', { name: 'CIFAR-100-C (100 cls)' })
+    await cifarBtn.hover()
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toContainText('Chuẩn benchmark')
+    await expect(tooltip).toContainText('100 lớp')
+    await expect(tooltip).toContainText('32×32 px')
+
+    const tooltipBox = await tooltip.boundingBox()
+    const buttonBox = await cifarBtn.boundingBox()
+    expect(tooltipBox).not.toBeNull()
+    expect(buttonBox).not.toBeNull()
+    expect(tooltipBox.y + tooltipBox.height).toBeLessThanOrEqual(buttonBox.y + 4)
+
+    const pathBtn = page.getByRole('button', { name: 'PathMNIST Medical (9 cls)' })
+    await pathBtn.hover()
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toContainText('Ứng dụng · Y tế')
+    await expect(tooltip).toContainText('9 lớp mô bệnh học')
+
+    await page.getByText('Live Stream Configuration').hover()
+    await expect(tooltip).toBeHidden()
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
 })
