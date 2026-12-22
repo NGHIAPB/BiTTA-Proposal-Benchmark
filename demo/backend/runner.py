@@ -223,6 +223,29 @@ class _MethodRuntime:
             gt_i = int(gt_idx)
             pred_name = runtime.classes[pred_i] if 0 <= pred_i < len(runtime.classes) else str(pred_i)
             gt_name = runtime.classes[gt_i] if 0 <= gt_i < len(runtime.classes) else str(gt_i)
+
+            conf_val = None
+            if len(runtime.learner.platt_conf_buf) > 0:
+                conf_val = float(runtime.learner.platt_conf_buf[-1])
+
+            p_hat_val = None
+            h_b_val = None
+            is_fitted = False
+            if runtime.method_id == "bitta_proposal":
+                is_fitted = bool(runtime.learner.platt_fitted)
+                selection_rule = "info_max" if is_fitted else "mc_conf_warmup"
+                if conf_val is not None and is_fitted:
+                    c_clamped = min(max(conf_val, 1e-6), 1.0 - 1e-6)
+                    z = float(np.log(c_clamped / (1.0 - c_clamped)))
+                    logit_cal = float(runtime.learner.platt_a) * z + float(runtime.learner.platt_b)
+                    p_hat = 1.0 / (1.0 + float(np.exp(-np.clip(logit_cal, -40.0, 40.0))))
+                    p_clamped = min(max(p_hat, 1e-6), 1.0 - 1e-6)
+                    h_b = -(p_clamped * float(np.log(p_clamped)) + (1.0 - p_clamped) * float(np.log(1.0 - p_clamped)))
+                    p_hat_val = round(p_hat, 4)
+                    h_b_val = round(h_b, 4)
+            else:
+                selection_rule = "mc_conf"
+
             runtime.queried_this_batch.append(
                 {
                     "img_b64": _encode_thumb_webp_b64(feat_chw),
@@ -231,6 +254,11 @@ class _MethodRuntime:
                     "pred_idx": pred_i,
                     "pred_name": pred_name,
                     "is_correct": is_correct,
+                    "conf": round(conf_val, 4) if conf_val is not None else None,
+                    "p_hat": p_hat_val,
+                    "h_b": h_b_val,
+                    "platt_fitted": is_fitted,
+                    "selection_rule": selection_rule,
                 }
             )
 

@@ -1,5 +1,5 @@
 import React from 'react'
-import { Activity, Layers, Database, ShieldCheck, Radio } from 'lucide-react'
+import { Activity, Layers, Database, ShieldCheck, Radio, ClipboardCheck } from 'lucide-react'
 
 export default function Header({ activeTab, onTabChange }) {
   return (
@@ -72,6 +72,20 @@ export default function Header({ activeTab, onTabChange }) {
                 activeTab === 'live' ? 'bg-slate-950 animate-pulse' : 'bg-emerald-400 animate-pulse'
               }`}
             />
+          </button>
+
+          <button
+            type="button"
+            aria-label="Kiểm chứng tiêu chí đánh giá"
+            onClick={() => onTabChange('verify')}
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-white sm:text-sm ${
+              activeTab === 'verify'
+                ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/30'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <ClipboardCheck className="h-4 w-4" />
+            <span>Kiểm chứng</span>
           </button>
         </nav>
 

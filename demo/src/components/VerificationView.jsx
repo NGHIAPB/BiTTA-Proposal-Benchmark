@@ -1,0 +1,1200 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Activity,
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
+  Cpu,
+  Loader2,
+  Play,
+  Server,
+  ShieldCheck,
+  Square,
+  XCircle,
+} from 'lucide-react'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Scatter,
+  ScatterChart,
+  Tooltip,
+  XAxis,
+  YAxis,
+  ZAxis,
+} from 'recharts'
+
+const STORAGE_KEY = 'bitta_live_backend_url'
+const TARGET_BASELINE = 62.71
+const TARGET_PROPOSAL = 64.16
+
+const CORRUPTIONS_15 = [
+  'gaussian_noise',
+  'shot_noise',
+  'impulse_noise',
+  'defocus_blur',
+  'glass_blur',
+  'motion_blur',
+  'zoom_blur',
+  'snow',
+  'frost',
+  'fog',
+  'brightness',
+  'contrast',
+  'elastic_transform',
+  'pixelate',
+  'jpeg_compression',
+]
+
+function normalizeBaseUrl(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '')
+}
+
+function sampleStd(values) {
+  if (!values || values.length < 2) return 0
+  const mean = values.reduce((a, b) => a + b, 0) / values.length
+  const variance = values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / (values.length - 1)
+  return Math.sqrt(variance)
+}
+
+function StatusBadge({ passed, testId, passLabel = 'ĐẠT', failLabel = 'CHƯA ĐẠT' }) {
+  return (
+    <span
+      data-testid={testId}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono-num text-xs font-semibold ${
+        passed
+          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+          : 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+      }`}
+    >
+      {passed ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+      {passed ? passLabel : failLabel}
+    </span>
+  )
+}
+
+function ModeBadge({ mode }) {
+  const isLive = mode === 'live_backend'
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[11px] font-medium ${
+        isLive
+          ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+          : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+      }`}
+    >
+      {isLive ? <Cpu className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
+      {isLive ? 'Live Backend (Real-Time)' : 'Verified Snapshot (Offline)'}
+    </span>
+  )
+}
+
+function PreCalibTooltip({ active, payload }) {
+  if (!active || !payload || !payload.length) return null
+  const row = payload[0].payload
+  return (
+    <div className="glass-card rounded-xl p-2.5 text-xs shadow-2xl">
+      <div className="font-mono-num font-semibold text-slate-100">Sample #{row.idx}</div>
+      <div className="mt-1 space-y-0.5 font-mono-num text-[11px] text-slate-300">
+        <div>C(x) = {Number(row.conf).toFixed(4)}</div>
+        <div>Hạng thấp nhất: #{row.rank_lowest_conf}</div>
+        {row.selected && <div className="font-semibold text-sky-300">Được chọn (Top-3 thấp nhất)</div>}
+      </div>
+    </div>
+  )
+}
+
+function PostCalibTooltip({ active, payload }) {
+  if (!active || !payload || !payload.length) return null
+  const row = payload[0].payload
+  return (
+    <div className="glass-card rounded-xl p-2.5 text-xs shadow-2xl">
+      <div className="font-mono-num font-semibold text-slate-100">Sample #{row.idx}</div>
+      <div className="mt-1 space-y-0.5 font-mono-num text-[11px] text-slate-300">
+        <div>C(x) = {Number(row.conf).toFixed(4)}</div>
+        <div>p̂ = {Number(row.p_hat).toFixed(4)}</div>
+        <div>|p̂ − 0,5| = {Number(row.dist_05).toFixed(4)}</div>
+        <div>
+          h<sub>b</sub>(p̂) = {Number(row.h_b).toFixed(4)}
+        </div>
+        {row.selected && <div className="font-semibold text-emerald-300">Được chọn sau hiệu chuẩn</div>}
+        {!row.selected && row.selected_pre && (
+          <div className="font-semibold text-amber-300">Top-3 trước hiệu chuẩn (không chọn sau Platt)</div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const STEP_LABELS = {
+  evaluation_online: '1. evaluation_online',
+  pre_active_sample_selection: '2. pre_active_sample_selection (BN)',
+  active_sample_selection: '3. active_sample_selection',
+  test_time_adaptation: '4. test_time_adaptation',
+}
+
+export default function VerificationView({ continuousData, backendGate }) {
+  const [backendUrl, setBackendUrl] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY) || ''
+    } catch {
+      return ''
+    }
+  })
+  const [healthState, setHealthState] = useState({ state: 'idle', data: null, error: null })
+  const [snapshotLoading, setSnapshotLoading] = useState(true)
+  const [snapshotError, setSnapshotError] = useState(null)
+
+  const [selectionResult, setSelectionResult] = useState(null)
+  const [selectionRunning, setSelectionRunning] = useState(false)
+  const [selectionError, setSelectionError] = useState(null)
+
+  const [preBnResult, setPreBnResult] = useState(null)
+  const [preBnRunning, setPreBnRunning] = useState(false)
+  const [preBnError, setPreBnError] = useState(null)
+
+  const [showAllCorruptions, setShowAllCorruptions] = useState(false)
+
+  // Live CIFAR-100-C Continuous reproduction state
+  const [reproSeedMode, setReproSeedMode] = useState('0') // '0' | '1' | '2' | 'all'
+  const [reproSamples, setReproSamples] = useState(9984)
+  const [reproRunning, setReproRunning] = useState(false)
+  const [reproError, setReproError] = useState(null)
+  const [reproProgress, setReproProgress] = useState(null)
+  const [reproSeedResults, setReproSeedResults] = useState([]) // [{ seed, baseline, proposal, elapsedS, samplesPerCorr }]
+
+  const esRef = useRef(null)
+  const cancelQueueRef = useRef(false)
+
+  const normalizedUrl = useMemo(() => normalizeBaseUrl(backendUrl), [backendUrl])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, backendUrl)
+    } catch {
+      // Ignore storage errors
+    }
+  }, [backendUrl])
+
+  useEffect(() => {
+    if (backendGate?.online && backendGate?.backendUrl) {
+      const clean = normalizeBaseUrl(backendGate.backendUrl)
+      if (clean) {
+        setBackendUrl(clean)
+        setHealthState({ state: 'connected', data: backendGate.health || null, error: null })
+      }
+    }
+  }, [backendGate?.online, backendGate?.backendUrl, backendGate?.health])
+
+  useEffect(() => {
+    let cancelled = false
+    async function loadSnapshot() {
+      try {
+        const res = await fetch('/data/verification_snapshot.json', { cache: 'no-store' })
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`)
+        }
+        const json = await res.json()
+        if (!cancelled) {
+          if (json?.selection) setSelectionResult(json.selection)
+          if (json?.pre_bn) setPreBnResult(json.pre_bn)
+          setSnapshotLoading(false)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSnapshotError(err.message || 'Không tải được dữ liệu kiểm chứng mẫu')
+          setSnapshotLoading(false)
+        }
+      }
+    }
+    loadSnapshot()
+    return () => {
+      cancelled = true
+      if (esRef.current) {
+        esRef.current.close()
+        esRef.current = null
+      }
+      cancelQueueRef.current = true
+    }
+  }, [])
+
+  async function handleCheckHealth() {
+    if (!normalizedUrl) {
+      setHealthState({ state: 'error', data: null, error: 'Chưa nhập Backend URL' })
+      return
+    }
+    setHealthState({ state: 'checking', data: null, error: null })
+    try {
+      const res = await fetch(`${normalizedUrl}/api/health`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      setHealthState({ state: 'connected', data, error: null })
+    } catch (err) {
+      setHealthState({ state: 'error', data: null, error: err.message || 'Kết nối thất bại' })
+    }
+  }
+
+  async function handleRunSelectionVerify() {
+    if (!normalizedUrl) return
+    setSelectionRunning(true)
+    setSelectionError(null)
+    try {
+      const res = await fetch(`${normalizedUrl}/api/verify/selection?seed=0&platt_a=2.0&platt_b=-0.8`, {
+        method: 'POST',
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      setSelectionResult(data)
+    } catch (err) {
+      setSelectionError(err.message || 'Không thể chạy kiểm chứng Chọn mẫu trên backend')
+    } finally {
+      setSelectionRunning(false)
+    }
+  }
+
+  async function handleRunPreBnVerify() {
+    if (!normalizedUrl) return
+    setPreBnRunning(true)
+    setPreBnError(null)
+    try {
+      const res = await fetch(`${normalizedUrl}/api/verify/pre-bn?seed=0`, {
+        method: 'POST',
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      setPreBnResult(data)
+    } catch (err) {
+      setPreBnError(err.message || 'Không thể chạy kiểm chứng BatchNorm trên backend')
+    } finally {
+      setPreBnRunning(false)
+    }
+  }
+
+  function handleStopRepro() {
+    cancelQueueRef.current = true
+    if (esRef.current) {
+      esRef.current.close()
+      esRef.current = null
+    }
+    setReproRunning(false)
+    setReproProgress(null)
+  }
+
+  function runSingleSeedStream(seedVal, samplesPerCorr, seedIdx, totalSeeds) {
+    return new Promise((resolve, reject) => {
+      const params = new URLSearchParams({
+        dataset: 'cifar100',
+        corruptions: CORRUPTIONS_15.join(','),
+        samples_per_corruption: String(samplesPerCorr),
+        methods: 'bitta_proposal,bitta_baseline',
+        seed: String(seedVal),
+        reset_per_corruption: 'false',
+      })
+
+      const es = new EventSource(`${normalizedUrl}/api/live/stream?${params.toString()}`)
+      esRef.current = es
+      let latestProp = null
+      let latestBase = null
+      let finished = false
+
+      setReproProgress({
+        seed: seedVal,
+        seedIdx,
+        totalSeeds,
+        processedImages: 0,
+        totalImages: CORRUPTIONS_15.length * samplesPerCorr,
+        corruption: CORRUPTIONS_15[0],
+        baseline: null,
+        proposal: null,
+      })
+
+      es.addEventListener('batch', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data)
+          const pAcc = payload.metrics?.bitta_proposal?.cum_acc
+          const bAcc = payload.metrics?.bitta_baseline?.cum_acc
+          if (pAcc != null) latestProp = Number(pAcc)
+          if (bAcc != null) latestBase = Number(bAcc)
+          setReproProgress({
+            seed: seedVal,
+            seedIdx,
+            totalSeeds,
+            processedImages: payload.images_processed || 0,
+            totalImages: payload.total_images || CORRUPTIONS_15.length * samplesPerCorr,
+            corruption: payload.corruption || '',
+            baseline: latestBase,
+            proposal: latestProp,
+          })
+        } catch {
+          // Ignore malformed batch packet
+        }
+      })
+
+      es.addEventListener('done', (ev) => {
+        finished = true
+        es.close()
+        esRef.current = null
+        try {
+          const payload = JSON.parse(ev.data)
+          const bFinal = payload.final_cum_acc?.bitta_baseline ?? latestBase
+          const pFinal = payload.final_cum_acc?.bitta_proposal ?? latestProp
+          resolve({
+            seed: seedVal,
+            baseline: bFinal != null ? Number(bFinal) : null,
+            proposal: pFinal != null ? Number(pFinal) : null,
+            elapsedS: payload.elapsed_s ?? null,
+            samplesPerCorr,
+            totalImages: payload.total_images ?? CORRUPTIONS_15.length * samplesPerCorr,
+          })
+        } catch {
+          resolve({
+            seed: seedVal,
+            baseline: latestBase,
+            proposal: latestProp,
+            elapsedS: null,
+            samplesPerCorr,
+            totalImages: CORRUPTIONS_15.length * samplesPerCorr,
+          })
+        }
+      })
+
+      es.addEventListener('error', (ev) => {
+        if (finished) return
+        let msg = 'Mất kết nối SSE khi đang chạy tái lập.'
+        if (ev.data) {
+          try {
+            const payload = JSON.parse(ev.data)
+            msg = payload.message || msg
+          } catch {
+            // Keep fallback message
+          }
+        }
+        es.close()
+        esRef.current = null
+        reject(new Error(msg))
+      })
+    })
+  }
+
+  async function handleStartRepro() {
+    if (!normalizedUrl) {
+      setReproError('Vui lòng nhập Backend URL trước khi chạy tái lập Live.')
+      return
+    }
+    handleStopRepro()
+    cancelQueueRef.current = false
+    setReproError(null)
+    setReproRunning(true)
+
+    const seeds = reproSeedMode === 'all' ? [0, 1, 2] : [Number(reproSeedMode)]
+    const collected = []
+
+    try {
+      for (let i = 0; i < seeds.length; i++) {
+        if (cancelQueueRef.current) break
+        const res = await runSingleSeedStream(seeds[i], reproSamples, i + 1, seeds.length)
+        collected.push(res)
+        setReproSeedResults((prev) => {
+          const filtered = prev.filter((item) => item.seed !== res.seed)
+          return [...filtered, res].sort((a, b) => a.seed - b.seed)
+        })
+      }
+    } catch (err) {
+      if (!cancelQueueRef.current) {
+        setReproError(err.message || 'Lỗi khi chạy tái lập trên backend.')
+      }
+    } finally {
+      setReproRunning(false)
+      setReproProgress(null)
+    }
+  }
+
+  // Tier 1: Authentic log calculations from continuousData
+  const logVerification = useMemo(() => {
+    const perCorr = continuousData?.perCorruption
+    if (!perCorr) return null
+    const corrKeys = Object.keys(perCorr)
+    if (!corrKeys.length) return null
+
+    const rows = corrKeys.map((corrId) => {
+      const meta = (continuousData.corruptions || []).find((c) => c.id === corrId)
+      const base = perCorr[corrId]?.bitta_baseline
+      const prop = perCorr[corrId]?.bitta_proposal
+      return {
+        id: corrId,
+        name: meta?.name || corrId,
+        baseSeeds: base?.seeds || [0, 0, 0],
+        propSeeds: prop?.seeds || [0, 0, 0],
+        baseMean: base?.mean ?? 0,
+        propMean: prop?.mean ?? 0,
+        delta: Number(((prop?.mean ?? 0) - (base?.mean ?? 0)).toFixed(2)),
+      }
+    })
+
+    const seedSummaries = [0, 1, 2].map((s) => {
+      const bAvg = rows.reduce((sum, r) => sum + (r.baseSeeds[s] ?? 0), 0) / rows.length
+      const pAvg = rows.reduce((sum, r) => sum + (r.propSeeds[s] ?? 0), 0) / rows.length
+      return {
+        seed: s,
+        baseline: Number(bAvg.toFixed(2)),
+        proposal: Number(pAvg.toFixed(2)),
+        delta: Number((pAvg - bAvg).toFixed(2)),
+      }
+    })
+
+    const baseMethodMean =
+      (continuousData.methods || []).find((m) => m.id === 'bitta_baseline')?.mean ??
+      Number((seedSummaries.reduce((a, b) => a + b.baseline, 0) / 3).toFixed(2))
+    const propMethodMean =
+      (continuousData.methods || []).find((m) => m.id === 'bitta_proposal')?.mean ??
+      Number((seedSummaries.reduce((a, b) => a + b.proposal, 0) / 3).toFixed(2))
+
+    const baseStd = Number(sampleStd(seedSummaries.map((s) => s.baseline)).toFixed(2))
+    const propStd = Number(sampleStd(seedSummaries.map((s) => s.proposal)).toFixed(2))
+
+    return {
+      rows,
+      seedSummaries,
+      baseMean: Number(baseMethodMean.toFixed(2)),
+      propMean: Number(propMethodMean.toFixed(2)),
+      baseStd,
+      propStd,
+      delta: Number((propMethodMean - baseMethodMean).toFixed(2)),
+      baseMatched: Math.abs(baseMethodMean - TARGET_BASELINE) <= 0.01,
+      propMatched: Math.abs(propMethodMean - TARGET_PROPOSAL) <= 0.01,
+    }
+  }, [continuousData])
+
+  const preSamples = selectionResult?.pre_calibration?.samples || []
+  const postSamples = selectionResult?.post_calibration?.samples || []
+  const preSelectedRows = useMemo(
+    () =>
+      preSamples
+        .filter((s) => s.selected)
+        .sort((a, b) => a.conf - b.conf),
+    [preSamples]
+  )
+  const postSelectedRows = useMemo(
+    () =>
+      postSamples
+        .filter((s) => s.selected)
+        .sort((a, b) => a.dist_05 - b.dist_05),
+    [postSamples]
+  )
+
+  const postScatterGroups = useMemo(() => {
+    const selected = []
+    const preOnly = []
+    const rest = []
+    for (const s of postSamples) {
+      if (s.selected) selected.push(s)
+      else if (s.selected_pre) preOnly.push(s)
+      else rest.push(s)
+    }
+    return { selected, preOnly, rest }
+  }, [postSamples])
+
+  const liveMultiSeedMean = useMemo(() => {
+    if (reproSeedResults.length < 2) return null
+    const validBase = reproSeedResults.filter((r) => r.baseline != null).map((r) => r.baseline)
+    const validProp = reproSeedResults.filter((r) => r.proposal != null).map((r) => r.proposal)
+    return {
+      baseline: validBase.length
+        ? Number((validBase.reduce((a, b) => a + b, 0) / validBase.length).toFixed(2))
+        : null,
+      proposal: validProp.length
+        ? Number((validProp.reduce((a, b) => a + b, 0) / validProp.length).toFixed(2))
+        : null,
+    }
+  }, [reproSeedResults])
+
+  const reproProgressPct =
+    reproProgress && reproProgress.totalImages > 0
+      ? Math.min(100, (reproProgress.processedImages / reproProgress.totalImages) * 100)
+      : 0
+
+  return (
+    <div className="space-y-5">
+      {/* Top Banner & Backend Connection Bar */}
+      <section className="glass-card rounded-2xl p-4 sm:p-5">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/15 text-emerald-300">
+              <ClipboardCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-100 sm:text-lg">
+                Kiểm chứng hai tiêu chí đánh giá của giảng viên hướng dẫn
+              </h2>
+              <p className="text-xs text-slate-400">
+                Tiêu chí 1: Chọn đúng 3 mẫu trước/sau hiệu chuẩn Platt · Tiêu chí 2: Ghi dự đoán trước BatchNorm &amp; tái lập 62,71% / 64,16% trên CIFAR-100-C Continuous.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {selectionResult && (
+              <StatusBadge
+                passed={Boolean(selectionResult.passed)}
+                passLabel="Chọn mẫu: ĐẠT"
+                failLabel="Chọn mẫu: CHƯA ĐẠT"
+              />
+            )}
+            {preBnResult && (
+              <StatusBadge
+                passed={Boolean(preBnResult.passed)}
+                passLabel="Thứ tự BN: ĐẠT"
+                failLabel="Thứ tự BN: CHƯA ĐẠT"
+              />
+            )}
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-2.5 border-t border-slate-700/60 pt-3.5 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-300 sm:shrink-0">
+            <Server className="h-4 w-4 text-sky-400" />
+            Backend URL:
+          </div>
+          <input
+            type="url"
+            value={backendUrl}
+            onChange={(e) => setBackendUrl(e.target.value)}
+            placeholder="https://xxxx.trycloudflare.com (tuỳ chọn — vẫn xem được snapshot khi offline)"
+            className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2 font-mono-num text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={handleCheckHealth}
+            disabled={healthState.state === 'checking'}
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            {healthState.state === 'checking' ? 'Đang kiểm tra...' : 'Kiểm tra kết nối'}
+          </button>
+          {healthState.state === 'connected' && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-mono-num text-xs font-medium text-emerald-300">
+              <Cpu className="h-3.5 w-3.5" />
+              {healthState.data?.gpu_name || healthState.data?.device || 'Online'}
+            </span>
+          )}
+          {healthState.state === 'error' && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs text-rose-300">
+              <AlertCircle className="h-3.5 w-3.5" />
+              {healthState.error}
+            </span>
+          )}
+        </div>
+      </section>
+
+      {snapshotError && (
+        <div className="glass-card rounded-2xl border border-rose-500/40 p-4 text-xs text-rose-300">
+          Không tải được verified snapshot: {snapshotError}
+        </div>
+      )}
+
+      {/* Section 1: Sample Selection Verification */}
+      <section data-testid="verify-selection-section" className="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-bold text-slate-100 sm:text-base">
+                Tiêu chí 1 · Kiểm chứng chọn mẫu (Trước &amp; Sau hiệu chuẩn Platt)
+              </h3>
+              {selectionResult && (
+                <>
+                  <StatusBadge passed={Boolean(selectionResult.passed)} testId="selection-pass-badge" />
+                  <ModeBadge mode={selectionResult.mode} />
+                </>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Chạy trực tiếp hàm <code className="text-slate-200">DNN.active_sample_selection</code> trên batch 64 ảnh tất định (k = 3, explore_eps = 0).
+              {selectionResult?.platt_params && (
+                <span className="ml-1.5 font-mono-num text-emerald-300">
+                  Platt: a = {selectionResult.platt_params.a}, b = {selectionResult.platt_params.b}
+                </span>
+              )}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="run-verify-selection-btn"
+            disabled={!normalizedUrl || selectionRunning}
+            onClick={handleRunSelectionVerify}
+            title={!normalizedUrl ? 'Nhập Backend URL để chạy trực tiếp trên server' : undefined}
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/20 px-4 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {selectionRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+            Chạy kiểm chứng Chọn mẫu (Backend)
+          </button>
+        </div>
+
+        {selectionError && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
+            {selectionError}
+          </div>
+        )}
+
+        {snapshotLoading && !selectionResult ? (
+          <div className="py-10 text-center text-xs text-slate-400">Đang tải dữ liệu kiểm chứng Chọn mẫu...</div>
+        ) : selectionResult ? (
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {/* Pre-calibration */}
+            <div className="rounded-xl border border-slate-700/70 bg-slate-900/55 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-semibold text-sky-300 sm:text-sm">
+                    Trước hiệu chuẩn (platt_fitted = False)
+                  </h4>
+                  <p className="font-mono-num text-[11px] text-slate-400">
+                    Quy tắc: {selectionResult.pre_calibration.rule} · Top-3: [{selectionResult.pre_calibration.selected_indices.join(', ')}]
+                  </p>
+                </div>
+                <StatusBadge passed={Boolean(selectionResult.pre_calibration.passed)} />
+              </div>
+
+              <div className="h-[220px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={preSamples} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                    <CartesianGrid stroke="rgba(148, 163, 184, 0.12)" strokeDasharray="3 3" />
+                    <XAxis dataKey="idx" stroke="#94A3B8" tick={{ fontSize: 10 }} tickLine={false} interval={7} />
+                    <YAxis domain={[0, 1]} stroke="#94A3B8" tick={{ fontSize: 10 }} tickLine={false} />
+                    <Tooltip content={<PreCalibTooltip />} />
+                    <Bar dataKey="conf" radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                      {preSamples.map((entry) => (
+                        <Cell key={`pre-${entry.idx}`} fill={entry.selected ? '#38BDF8' : '#334155'} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-700/70 text-[11px] text-slate-400">
+                      <th className="py-1.5 pr-2">Idx</th>
+                      <th className="py-1.5 pr-2">C(x)</th>
+                      <th className="py-1.5 pr-2">Hạng thấp nhất</th>
+                      <th className="py-1.5 text-right">Khớp argmin C(x)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono-num">
+                    {preSelectedRows.map((row) => {
+                      const ok = selectionResult.pre_calibration.expected_indices.includes(row.idx)
+                      return (
+                        <tr key={`pre-row-${row.idx}`} className="border-b border-slate-800/70 text-slate-200">
+                          <td className="py-1.5 pr-2 font-semibold text-sky-300">#{row.idx}</td>
+                          <td className="py-1.5 pr-2">{Number(row.conf).toFixed(4)}</td>
+                          <td className="py-1.5 pr-2">#{row.rank_lowest_conf}</td>
+                          <td className="py-1.5 text-right">
+                            <span className={ok ? 'text-emerald-300' : 'text-rose-300'}>{ok ? '✓ Khớp' : '✗ Lệch'}</span>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Post-calibration */}
+            <div className="rounded-xl border border-slate-700/70 bg-slate-900/55 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-semibold text-emerald-300 sm:text-sm">
+                    Sau hiệu chuẩn (platt_fitted = True)
+                  </h4>
+                  <p className="font-mono-num text-[11px] text-slate-400">
+                    Top-3: [{selectionResult.post_calibration.selected_indices.join(', ')}] · Trùng với trước Platt: {selectionResult.post_calibration.overlap_with_pre}/3
+                  </p>
+                </div>
+                <StatusBadge passed={Boolean(selectionResult.post_calibration.passed)} />
+              </div>
+
+              <div className="h-[220px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ScatterChart margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                    <CartesianGrid stroke="rgba(148, 163, 184, 0.12)" strokeDasharray="3 3" />
+                    <XAxis type="number" dataKey="conf" name="C(x)" domain={[0, 1]} stroke="#94A3B8" tick={{ fontSize: 10 }} tickLine={false} />
+                    <YAxis type="number" dataKey="h_b" name="h_b(p̂)" domain={[0, 0.72]} stroke="#94A3B8" tick={{ fontSize: 10 }} tickLine={false} />
+                    <ZAxis range={[45, 95]} />
+                    <Tooltip content={<PostCalibTooltip />} cursor={{ strokeDasharray: '3 3', stroke: '#64748B' }} />
+                    <Scatter name="Mẫu khác" data={postScatterGroups.rest} fill="#475569" isAnimationActive={false} />
+                    <Scatter name="Top-3 trước Platt" data={postScatterGroups.preOnly} fill="#F59E0B" isAnimationActive={false} />
+                    <Scatter name="Top-3 sau Platt" data={postScatterGroups.selected} fill="#10B981" isAnimationActive={false} />
+                  </ScatterChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#10B981]" /> Top-3 sau hiệu chuẩn (gần p̂ = 0,5)
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#F59E0B]" /> Top-3 trước hiệu chuẩn
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#475569]" /> 58 mẫu còn lại
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-700/70 text-[11px] text-slate-400">
+                      <th className="py-1.5 pr-2">Idx</th>
+                      <th className="py-1.5 pr-2">C(x)</th>
+                      <th className="py-1.5 pr-2">p̂</th>
+                      <th className="py-1.5 pr-2">|p̂ − 0,5|</th>
+                      <th className="py-1.5 pr-2">h<sub>b</sub>(p̂)</th>
+                      <th className="py-1.5 text-right">Khớp</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono-num">
+                    {postSelectedRows.map((row) => {
+                      const ok = selectionResult.post_calibration.expected_indices.includes(row.idx)
+                      return (
+                        <tr key={`post-row-${row.idx}`} className="border-b border-slate-800/70 text-slate-200">
+                          <td className="py-1.5 pr-2 font-semibold text-emerald-300">#{row.idx}</td>
+                          <td className="py-1.5 pr-2">{Number(row.conf).toFixed(4)}</td>
+                          <td className="py-1.5 pr-2">{Number(row.p_hat).toFixed(4)}</td>
+                          <td className="py-1.5 pr-2">{Number(row.dist_05).toFixed(4)}</td>
+                          <td className="py-1.5 pr-2">{Number(row.h_b).toFixed(4)}</td>
+                          <td className="py-1.5 text-right">
+                            <span className={ok ? 'text-emerald-300' : 'text-rose-300'}>{ok ? '✓ Khớp' : '✗ Lệch'}</span>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {/* Section 2: Reproducibility Verification */}
+      <section data-testid="verify-repro-section" className="glass-card rounded-2xl p-4 sm:p-5 space-y-5">
+        <div>
+          <h3 className="text-sm font-bold text-slate-100 sm:text-base">
+            Tiêu chí 2 · Kiểm chứng tái lập (Thứ tự BatchNorm &amp; CIFAR-100-C Continuous)
+          </h3>
+          <p className="mt-1 text-xs text-slate-400">
+            Xác minh dự đoán đánh giá luôn được ghi nhận <strong>trước khi</strong> thống kê BatchNorm cập nhật trên batch hiện tại, và đối chiếu 62,71% (BiTTA gốc) / 64,16% (BiTTA-Proposal).
+          </p>
+        </div>
+
+        {/* 2A. Pre-BN Evaluation Order */}
+        <div className="rounded-xl border border-slate-700/70 bg-slate-900/55 p-4 space-y-3">
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-xs font-semibold text-slate-100 sm:text-sm">
+                2A. Thứ tự ghi dự đoán trước khi cập nhật BatchNorm
+              </h4>
+              {preBnResult && (
+                <>
+                  <StatusBadge passed={Boolean(preBnResult.passed)} testId="prebn-pass-badge" />
+                  <ModeBadge mode={preBnResult.mode} />
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="run-verify-prebn-btn"
+              disabled={!normalizedUrl || preBnRunning}
+              onClick={handleRunPreBnVerify}
+              className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-sky-500/45 bg-sky-500/15 px-3.5 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {preBnRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              Kiểm tra thứ tự BatchNorm (Backend)
+            </button>
+          </div>
+
+          {preBnError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {preBnError}
+            </div>
+          )}
+
+          {preBnResult && (
+            <>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {(preBnResult.call_order || []).map((step, idx) => {
+                  const ok = preBnResult.expected_order?.[idx] === step
+                  return (
+                    <React.Fragment key={`${step}-${idx}`}>
+                      <span
+                        className={`rounded-lg border px-2.5 py-1 font-mono-num text-[11px] font-medium ${
+                          ok
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                            : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                        }`}
+                      >
+                        {STEP_LABELS[step] || step}
+                      </span>
+                      {idx < preBnResult.call_order.length - 1 && (
+                        <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+                      )}
+                    </React.Fragment>
+                  )
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3">
+                  <div className="text-[11px] text-slate-400">Số lớp BatchNorm kiểm tra</div>
+                  <div className="mt-1 font-mono-num text-lg font-bold text-slate-100">
+                    {preBnResult.bn_layers_checked}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3">
+                  <div className="text-[11px] text-slate-400">‖ΔBN‖₂ tại evaluation_online</div>
+                  <div className="mt-1 font-mono-num text-lg font-bold text-emerald-300">
+                    {Number(preBnResult.bn_delta_at_eval).toFixed(6)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3">
+                  <div className="text-[11px] text-slate-400">‖ΔBN‖₂ sau pre_active_sample_selection</div>
+                  <div className="mt-1 font-mono-num text-lg font-bold text-sky-300">
+                    {Number(preBnResult.bn_delta_after_pre_select).toFixed(4)}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* 2B. Tier 1: Authentic Log Verification */}
+        <div className="rounded-xl border border-slate-700/70 bg-slate-900/55 p-4 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-slate-100 sm:text-sm">
+                2B · Tầng 1 — Đối chiếu tức thì từ Log gốc (CIFAR-100-C Continuous · 15 nhiễu × 3 seed)
+              </h4>
+              <p className="text-[11px] text-slate-400">
+                Tính trực tiếp từ <code className="text-slate-300">continuous.json</code> trích xuất từ các tệp <code className="text-slate-300">online_eval.json</code> gốc.
+              </p>
+            </div>
+            {logVerification && (
+              <StatusBadge
+                passed={logVerification.baseMatched && logVerification.propMatched}
+                passLabel="Khớp 62,71% & 64,16%"
+                failLabel="Chênh lệch"
+              />
+            )}
+          </div>
+
+          {!logVerification ? (
+            <div className="py-6 text-center text-xs text-slate-400">Đang tải dữ liệu log gốc CIFAR-100-C...</div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-3.5">
+                  <div className="text-[11px] font-medium text-sky-300">BiTTA gốc (Log gốc)</div>
+                  <div className="mt-1 flex items-baseline gap-2">
+                    <span className="font-mono-num text-2xl font-bold text-slate-100">
+                      {logVerification.baseMean.toFixed(2)}%
+                    </span>
+                    <span className="font-mono-num text-xs text-slate-400">± {logVerification.baseStd.toFixed(2)}</span>
+                  </div>
+                  <div className="mt-1 font-mono-num text-[11px] text-sky-200/90">
+                    Mục tiêu: {TARGET_BASELINE.toFixed(2)}% · {logVerification.baseMatched ? '✓ Khớp' : '✗ Lệch'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5">
+                  <div className="text-[11px] font-medium text-emerald-300">BiTTA-Proposal (Log gốc)</div>
+                  <div className="mt-1 flex items-baseline gap-2">
+                    <span className="font-mono-num text-2xl font-bold text-slate-100">
+                      {logVerification.propMean.toFixed(2)}%
+                    </span>
+                    <span className="font-mono-num text-xs text-slate-400">± {logVerification.propStd.toFixed(2)}</span>
+                  </div>
+                  <div className="mt-1 font-mono-num text-[11px] text-emerald-200/90">
+                    Mục tiêu: {TARGET_PROPOSAL.toFixed(2)}% · {logVerification.propMatched ? '✓ Khớp' : '✗ Lệch'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3.5">
+                  <div className="text-[11px] font-medium text-slate-400">Chênh lệch (Proposal − Gốc)</div>
+                  <div className="mt-1 font-mono-num text-2xl font-bold text-emerald-400">
+                    {logVerification.delta >= 0 ? '+' : ''}
+                    {logVerification.delta.toFixed(2)}%
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    Trung bình trên 3 seed × 15 loại nhiễu mức 5
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-700/70 text-[11px] text-slate-400">
+                      <th className="py-1.5 pr-3">Seed</th>
+                      <th className="py-1.5 pr-3">BiTTA gốc (%)</th>
+                      <th className="py-1.5 pr-3">BiTTA-Proposal (%)</th>
+                      <th className="py-1.5 text-right">Δ (%)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono-num">
+                    {logVerification.seedSummaries.map((s) => (
+                      <tr key={`seed-${s.seed}`} className="border-b border-slate-800/70 text-slate-200">
+                        <td className="py-1.5 pr-3 font-medium">Seed {s.seed}</td>
+                        <td className="py-1.5 pr-3 text-sky-300">{s.baseline.toFixed(2)}%</td>
+                        <td className="py-1.5 pr-3 text-emerald-300">{s.proposal.toFixed(2)}%</td>
+                        <td className="py-1.5 text-right text-emerald-400">
+                          {s.delta >= 0 ? '+' : ''}
+                          {s.delta.toFixed(2)}%
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-slate-800/40 font-semibold text-slate-100">
+                      <td className="py-2 pr-3">Trung bình ± SD</td>
+                      <td className="py-2 pr-3 text-sky-200">
+                        {logVerification.baseMean.toFixed(2)}% ± {logVerification.baseStd.toFixed(2)}
+                      </td>
+                      <td className="py-2 pr-3 text-emerald-200">
+                        {logVerification.propMean.toFixed(2)}% ± {logVerification.propStd.toFixed(2)}
+                      </td>
+                      <td className="py-2 text-right text-emerald-300">
+                        {logVerification.delta >= 0 ? '+' : ''}
+                        {logVerification.delta.toFixed(2)}%
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAllCorruptions((v) => !v)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-700 hover:text-white"
+              >
+                {showAllCorruptions ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                {showAllCorruptions ? 'Ẩn bảng chi tiết 15 loại nhiễu' : 'Xem bảng chi tiết 15 loại nhiễu'}
+              </button>
+
+              {showAllCorruptions && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-700/70 text-[11px] text-slate-400">
+                        <th className="py-1.5 pr-3">Loại nhiễu</th>
+                        <th className="py-1.5 pr-3">BiTTA gốc (S0/S1/S2)</th>
+                        <th className="py-1.5 pr-3">TB Gốc</th>
+                        <th className="py-1.5 pr-3">Proposal (S0/S1/S2)</th>
+                        <th className="py-1.5 pr-3">TB Proposal</th>
+                        <th className="py-1.5 text-right">Δ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono-num">
+                      {logVerification.rows.map((r) => (
+                        <tr key={r.id} className="border-b border-slate-800/60 text-slate-300">
+                          <td className="py-1.5 pr-3 font-sans text-slate-200">{r.name}</td>
+                          <td className="py-1.5 pr-3 text-[11px]">
+                            {r.baseSeeds.map((v) => Number(v).toFixed(2)).join(' / ')}
+                          </td>
+                          <td className="py-1.5 pr-3 text-sky-300">{r.baseMean.toFixed(2)}%</td>
+                          <td className="py-1.5 pr-3 text-[11px]">
+                            {r.propSeeds.map((v) => Number(v).toFixed(2)).join(' / ')}
+                          </td>
+                          <td className="py-1.5 pr-3 text-emerald-300">{r.propMean.toFixed(2)}%</td>
+                          <td
+                            className={`py-1.5 text-right ${
+                              r.delta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {r.delta >= 0 ? '+' : ''}
+                            {r.delta.toFixed(2)}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* 2B. Tier 2: Live GPU Backend Reproduction */}
+        <div className="rounded-xl border border-slate-700/70 bg-slate-900/55 p-4 space-y-3.5">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h4 className="text-xs font-semibold text-slate-100 sm:text-sm">
+                2B · Tầng 2 — Chạy tái lập trực tiếp trên GPU Backend (15 nhiễu nối tiếp)
+              </h4>
+              <p className="text-[11px] text-slate-400">
+                Gửi trực tiếp <code className="text-slate-300">reset_per_corruption=false</code> tới{' '}
+                <code className="text-slate-300">/api/live/stream</code> và đối chiếu kết quả live với mốc 62,71% / 64,16%.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={reproSeedMode}
+                disabled={reproRunning}
+                onChange={(e) => setReproSeedMode(e.target.value)}
+                aria-label="Chọn seed tái lập"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-emerald-400 focus:outline-none"
+              >
+                <option value="0">Seed 0</option>
+                <option value="1">Seed 1</option>
+                <option value="2">Seed 2</option>
+                <option value="all">Đủ 3 Seed (0, 1, 2)</option>
+              </select>
+
+              <select
+                value={reproSamples}
+                disabled={reproRunning}
+                onChange={(e) => setReproSamples(Number(e.target.value))}
+                aria-label="Chọn số ảnh mỗi nhiễu"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-emerald-400 focus:outline-none"
+              >
+                <option value={9984}>9,984 ảnh/nhiễu (Chuẩn đầy đủ)</option>
+                <option value={1024}>1,024 ảnh/nhiễu</option>
+                <option value={512}>512 ảnh/nhiễu (Nhanh)</option>
+              </select>
+
+              {!reproRunning ? (
+                <button
+                  type="button"
+                  data-testid="run-live-repro-btn"
+                  disabled={!normalizedUrl}
+                  onClick={handleStartRepro}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/20 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Chạy tái lập Live
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStopRepro}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/20 px-3.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  Dừng
+                </button>
+              )}
+            </div>
+          </div>
+
+          {reproError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {reproError}
+            </div>
+          )}
+
+          {reproProgress && (
+            <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-slate-950/60 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-2 font-medium text-emerald-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Seed {reproProgress.seed} ({reproProgress.seedIdx}/{reproProgress.totalSeeds}) · {reproProgress.corruption}
+                </span>
+                <span className="font-mono-num text-slate-300">
+                  {reproProgress.processedImages.toLocaleString()} / {reproProgress.totalImages.toLocaleString()} ảnh ({reproProgressPct.toFixed(1)}%)
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-emerald-400 transition-all duration-200"
+                  style={{ width: `${reproProgressPct}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap gap-4 font-mono-num text-[11px] text-slate-300">
+                <span>
+                  BiTTA gốc: <strong className="text-sky-300">{reproProgress.baseline != null ? `${reproProgress.baseline.toFixed(2)}%` : '—'}</strong>
+                </span>
+                <span>
+                  BiTTA-Proposal: <strong className="text-emerald-300">{reproProgress.proposal != null ? `${reproProgress.proposal.toFixed(2)}%` : '—'}</strong>
+                </span>
+              </div>
+            </div>
+          )}
+
+          {reproSeedResults.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-700/70 text-[11px] text-slate-400">
+                    <th className="py-1.5 pr-3">Seed</th>
+                    <th className="py-1.5 pr-3">Số ảnh/nhiễu</th>
+                    <th className="py-1.5 pr-3">BiTTA gốc Live</th>
+                    <th className="py-1.5 pr-3">Δ vs 62,71%</th>
+                    <th className="py-1.5 pr-3">BiTTA-Proposal Live</th>
+                    <th className="py-1.5 text-right">Δ vs 64,16%</th>
+                  </tr>
+                </thead>
+                <tbody className="font-mono-num">
+                  {reproSeedResults.map((r) => {
+                    const dBase = r.baseline != null ? r.baseline - TARGET_BASELINE : null
+                    const dProp = r.proposal != null ? r.proposal - TARGET_PROPOSAL : null
+                    return (
+                      <tr key={`live-repro-${r.seed}`} className="border-b border-slate-800/70 text-slate-200">
+                        <td className="py-1.5 pr-3 font-medium">Seed {r.seed}</td>
+                        <td className="py-1.5 pr-3">{Number(r.samplesPerCorr).toLocaleString()}</td>
+                        <td className="py-1.5 pr-3 text-sky-300">
+                          {r.baseline != null ? `${r.baseline.toFixed(2)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 pr-3">
+                          {dBase != null ? `${dBase >= 0 ? '+' : ''}${dBase.toFixed(2)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 pr-3 text-emerald-300">
+                          {r.proposal != null ? `${r.proposal.toFixed(2)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 text-right">
+                          {dProp != null ? `${dProp >= 0 ? '+' : ''}${dProp.toFixed(2)}%` : '—'}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {liveMultiSeedMean && (
+                    <tr className="bg-slate-800/40 font-semibold text-slate-100">
+                      <td className="py-2 pr-3" colSpan={2}>
+                        Trung bình {reproSeedResults.length} seed
+                      </td>
+                      <td className="py-2 pr-3 text-sky-200">
+                        {liveMultiSeedMean.baseline != null ? `${liveMultiSeedMean.baseline.toFixed(2)}%` : '—'}
+                      </td>
+                      <td className="py-2 pr-3">
+                        {liveMultiSeedMean.baseline != null
+                          ? `${liveMultiSeedMean.baseline - TARGET_BASELINE >= 0 ? '+' : ''}${(liveMultiSeedMean.baseline - TARGET_BASELINE).toFixed(2)}%`
+                          : '—'}
+                      </td>
+                      <td className="py-2 pr-3 text-emerald-200">
+                        {liveMultiSeedMean.proposal != null ? `${liveMultiSeedMean.proposal.toFixed(2)}%` : '—'}
+                      </td>
+                      <td className="py-2 text-right">
+                        {liveMultiSeedMean.proposal != null
+                          ? `${liveMultiSeedMean.proposal - TARGET_PROPOSAL >= 0 ? '+' : ''}${(liveMultiSeedMean.proposal - TARGET_PROPOSAL).toFixed(2)}%`
+                          : '—'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-dashed border-slate-700/70 py-5 text-center text-xs text-slate-400">
+              {normalizedUrl
+                ? 'Nhấn "Chạy tái lập Live" để chạy 15 loại nhiễu CIFAR-100-C Continuous trên backend GPU.'
+                : 'Kết nối Backend URL (ở thanh trên cùng) để bật chế độ chạy tái lập trực tiếp trên GPU.'}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

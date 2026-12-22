@@ -1042,4 +1042,157 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     expect(consoleErrors).toEqual([])
     expect(pageErrors).toEqual([])
   })
+
+  test('15. Verification tab verifies sample selection, Pre-BN order, and CIFAR-100-C Continuous reproduction', async ({
+    page,
+  }) => {
+    const consoleErrors = []
+    const pageErrors = []
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message)
+    })
+
+    const mockBackendUrl = 'https://mock-verify.trycloudflare.com'
+    await page.route(`${mockBackendUrl}/api/health`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', device: 'cuda', gpu_name: 'NVIDIA L4' }),
+      })
+    })
+    await page.route(`${mockBackendUrl}/api/verify/selection*`, async (route) => {
+      const preSamples = Array.from({ length: 64 }, (_, i) => ({
+        idx: i,
+        conf: Number((0.03 + (i / 63) * 0.94).toFixed(4)),
+        rank_lowest_conf: i + 1,
+        selected: i < 3,
+      }))
+      const postSamples = Array.from({ length: 64 }, (_, i) => {
+        const conf = Number((0.03 + (i / 63) * 0.94).toFixed(4))
+        const pHat = conf
+        const dist05 = Math.abs(pHat - 0.5)
+        const hb = -(pHat * Math.log(pHat) + (1 - pHat) * Math.log(1 - pHat))
+        return {
+          idx: i,
+          conf,
+          p_hat: pHat,
+          dist_05: Number(dist05.toFixed(4)),
+          h_b: Number(hb.toFixed(4)),
+          rank_closest_05: 0,
+          selected: i === 30 || i === 31 || i === 32,
+          selected_pre: i < 3,
+        }
+      })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          passed: true,
+          mode: 'live_backend',
+          batch_size: 64,
+          k: 3,
+          seed: 0,
+          platt_params: { a: 2.0, b: -0.8 },
+          pre_calibration: {
+            passed: true,
+            rule: 'mc_conf (argmin C(x))',
+            selected_indices: [0, 1, 2],
+            expected_indices: [0, 1, 2],
+            samples: preSamples,
+          },
+          post_calibration: {
+            passed: true,
+            rule: 'info_max (argmax h_b(p_hat) = argmin |p_hat - 0.5|)',
+            selected_indices: [30, 31, 32],
+            expected_indices: [30, 31, 32],
+            overlap_with_pre: 0,
+            samples: postSamples,
+          },
+          checked_at: '2026-12-22T07:30:00Z',
+        }),
+      })
+    })
+    await page.route(`${mockBackendUrl}/api/verify/pre-bn*`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          passed: true,
+          mode: 'live_backend',
+          seed: 0,
+          batch_size: 16,
+          bn_layers_checked: 20,
+          call_order: [
+            'evaluation_online',
+            'pre_active_sample_selection',
+            'active_sample_selection',
+            'test_time_adaptation',
+          ],
+          expected_order: [
+            'evaluation_online',
+            'pre_active_sample_selection',
+            'active_sample_selection',
+            'test_time_adaptation',
+          ],
+          order_ok: true,
+          bn_delta_at_eval: 0.0,
+          bn_delta_after_pre_select: 42.125,
+          eval_before_bn_update: true,
+          bn_updated_after_eval: true,
+          checked_at: '2026-12-22T07:30:00Z',
+        }),
+      })
+    })
+    await page.route(`${mockBackendUrl}/api/live/stream*`, async (route) => {
+      const sseBody = [
+        'event: batch',
+        'data: {"batch_idx":0,"images_processed":64,"total_images":960,"corruption":"gaussian_noise","metrics":{"bitta_baseline":{"cum_acc":62.7},"bitta_proposal":{"cum_acc":64.15}}}',
+        '',
+        'event: done',
+        'data: {"total_batches":15,"total_images":960,"elapsed_s":3.2,"final_cum_acc":{"bitta_baseline":62.71,"bitta_proposal":64.16}}',
+        '',
+        '',
+      ].join('\n')
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sseBody,
+      })
+    })
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: 'Kiểm chứng tiêu chí đánh giá' }).click()
+
+    // Offline verified snapshot renders ĐẠT badges & authentic log numbers
+    await expect(page.getByTestId('verify-selection-section')).toBeVisible()
+    await expect(page.getByTestId('selection-pass-badge')).toContainText('ĐẠT')
+    await expect(page.getByTestId('prebn-pass-badge')).toContainText('ĐẠT')
+    await expect(page.getByTestId('verify-repro-section')).toContainText('62.71%')
+    await expect(page.getByTestId('verify-repro-section')).toContainText('64.16%')
+
+    // Connect mock backend and run live verification buttons
+    await page.getByPlaceholder(/trycloudflare\.com/i).fill(mockBackendUrl)
+    await page.getByRole('button', { name: 'Kiểm tra kết nối' }).click()
+    await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
+
+    await page.getByTestId('run-verify-selection-btn').click()
+    await expect(page.getByTestId('verify-selection-section')).toContainText('Live Backend (Real-Time)')
+    await expect(page.getByTestId('verify-selection-section')).toContainText('[0, 1, 2]')
+    await expect(page.getByTestId('verify-selection-section')).toContainText('[30, 31, 32]')
+
+    await page.getByTestId('run-verify-prebn-btn').click()
+    await expect(page.getByTestId('verify-repro-section')).toContainText('42.1250')
+
+    await page.getByLabel('Chọn số ảnh mỗi nhiễu').selectOption('512')
+    await page.getByTestId('run-live-repro-btn').click()
+    await expect(page.getByTestId('verify-repro-section')).toContainText('BiTTA gốc Live')
+    await expect(page.getByTestId('verify-repro-section')).toContainText('+0.00%')
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
 })

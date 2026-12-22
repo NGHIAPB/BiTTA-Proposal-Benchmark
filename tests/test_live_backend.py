@@ -186,6 +186,8 @@ def test_live_stream_sse_imagenet_c_1000_classes():
             assert 0 <= q["pred_idx"] < 1000
             assert isinstance(q["gt_name"], str) and len(q["gt_name"]) > 0
             assert isinstance(q["pred_name"], str) and len(q["pred_name"]) > 0
+            assert "conf" in q and (q["conf"] is None or (0.0 <= q["conf"] <= 1.0))
+            assert q["selection_rule"] in ("mc_conf", "mc_conf_warmup", "info_max")
 
 
 def test_imagenet_c_parquet_loader_stratified_and_cached(tmp_path, monkeypatch):
@@ -252,6 +254,30 @@ def test_extract_scalar_label_handles_list_and_array():
     assert _extract_scalar_label(8) == 8
     assert _extract_scalar_label([8]) == 8
     assert _extract_scalar_label(np.array([8])) == 8
+
+
+def test_verify_selection_and_pre_bn_endpoints():
+    from fastapi.testclient import TestClient
+
+    from demo.backend.app import app
+
+    client = TestClient(app)
+
+    sel_res = client.post("/api/verify/selection?seed=0&platt_a=2.0&platt_b=-0.8")
+    assert sel_res.status_code == 200
+    sel_json = sel_res.json()
+    assert sel_json["passed"] is True
+    assert sel_json["pre_calibration"]["selected_indices"] == sel_json["pre_calibration"]["expected_indices"]
+    assert sel_json["post_calibration"]["selected_indices"] == sel_json["post_calibration"]["expected_indices"]
+    assert len(sel_json["pre_calibration"]["samples"]) == 64
+    assert len(sel_json["post_calibration"]["samples"]) == 64
+
+    bn_res = client.post("/api/verify/pre-bn?seed=0")
+    assert bn_res.status_code == 200
+    bn_json = bn_res.json()
+    assert bn_json["passed"] is True
+    assert bn_json["bn_delta_at_eval"] == 0.0
+    assert bn_json["bn_delta_after_pre_select"] > 0.0
 
 
 def test_corruptions_all_15_valid():

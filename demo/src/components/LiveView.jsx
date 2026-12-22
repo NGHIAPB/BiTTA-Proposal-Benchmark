@@ -1607,6 +1607,19 @@ export default function LiveView({ backendGate }) {
                             {sample.pred_name}
                           </span>
                         </div>
+                        {sample.conf != null && (
+                          <div className="mt-1.5 space-y-0.5 border-t border-slate-800 pt-1.5 font-mono-num text-[10px] text-slate-300">
+                            <div>C(x) = {Number(sample.conf).toFixed(3)}</div>
+                            {sample.p_hat != null ? (
+                              <div className="text-emerald-300">
+                                p̂ = {Number(sample.p_hat).toFixed(3)} · h<sub>b</sub> ={' '}
+                                {Number(sample.h_b).toFixed(3)}
+                              </div>
+                            ) : sample.selection_rule === 'mc_conf_warmup' ? (
+                              <div className="text-amber-300/90">Warmup (MC-Conf)</div>
+                            ) : null}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}

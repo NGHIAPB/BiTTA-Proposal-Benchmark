@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from .dataset_loader import CORRUPTIONS_15, SUPPORTED_DATASETS, get_valid_domains
 from .runner import SUPPORTED_METHODS, get_checkpoint_path, get_device_info, stream_live_run
+from .verifier import run_pre_bn_verification, run_selection_verification
 
 app = FastAPI(title="BiTTA-Proposal Live GPU Backend", version="1.1.0")
 
@@ -163,3 +164,19 @@ async def live_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/api/verify/selection")
+def verify_selection(
+    seed: int = Query(default=0, ge=0, le=99),
+    platt_a: float = Query(default=2.0, gt=0.001, le=50.0),
+    platt_b: float = Query(default=-0.8, ge=-20.0, le=20.0),
+):
+    return run_selection_verification(seed=seed, platt_a=platt_a, platt_b=platt_b)
+
+
+@app.post("/api/verify/pre-bn")
+def verify_pre_bn(
+    seed: int = Query(default=0, ge=0, le=99),
+):
+    return run_pre_bn_verification(seed=seed)

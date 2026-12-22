@@ -3,6 +3,7 @@ import Header from './components/Header'
 import ContinuousView from './components/ContinuousView'
 import FullyView from './components/FullyView'
 import LiveView from './components/LiveView'
+import VerificationView from './components/VerificationView'
 
 const ADMIN_NOTIFIED_KEY = 'bitta_admin_notified_v1'
 const DEFAULT_POLL_MS = 8000
@@ -11,6 +12,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const params = new URLSearchParams(window.location.search)
+      if (params.get('tab') === 'verify') {
+        return 'verify'
+      }
       if (params.get('tab') === 'live' || params.get('backend') || params.get('gist')) {
         return 'live'
       }
@@ -241,6 +245,11 @@ export default function App() {
       <main className="mx-auto mt-5 max-w-[1440px] px-4 sm:px-6">
         {activeTab === 'live' ? (
           <LiveView backendGate={backendGate} />
+        ) : activeTab === 'verify' ? (
+          <VerificationView
+            continuousData={bundle?.continuous || null}
+            backendGate={backendGate}
+          />
         ) : (
           <>
             {error && (
