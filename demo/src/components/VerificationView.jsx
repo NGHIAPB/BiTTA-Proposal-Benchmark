@@ -247,11 +247,24 @@ export default function VerificationView({ continuousData, backendGate }) {
       const res = await fetch(`${normalizedUrl}/api/verify/selection?seed=0&platt_a=2.0&platt_b=-0.8`, {
         method: 'POST',
       })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`
+        try {
+          const errJson = await res.json()
+          msg = errJson?.error || errJson?.detail || msg
+        } catch {
+          // Keep HTTP status fallback
+        }
+        throw new Error(msg)
+      }
       const data = await res.json()
       setSelectionResult(data)
     } catch (err) {
-      setSelectionError(err.message || 'Không thể chạy kiểm chứng Chọn mẫu trên backend')
+      const msg =
+        err.message === 'Failed to fetch'
+          ? 'Không kết nối được tới Backend (Failed to fetch). Hãy đảm bảo đã chạy lại Cell 1 (git pull) và Cell 3 trên Google Colab rồi bấm Kiểm tra kết nối.'
+          : err.message || 'Không thể chạy kiểm chứng Chọn mẫu trên backend'
+      setSelectionError(msg)
     } finally {
       setSelectionRunning(false)
     }
@@ -265,11 +278,24 @@ export default function VerificationView({ continuousData, backendGate }) {
       const res = await fetch(`${normalizedUrl}/api/verify/pre-bn?seed=0`, {
         method: 'POST',
       })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`
+        try {
+          const errJson = await res.json()
+          msg = errJson?.error || errJson?.detail || msg
+        } catch {
+          // Keep HTTP status fallback
+        }
+        throw new Error(msg)
+      }
       const data = await res.json()
       setPreBnResult(data)
     } catch (err) {
-      setPreBnError(err.message || 'Không thể chạy kiểm chứng BatchNorm trên backend')
+      const msg =
+        err.message === 'Failed to fetch'
+          ? 'Không kết nối được tới Backend (Failed to fetch). Hãy đảm bảo đã chạy lại Cell 1 (git pull) và Cell 3 trên Google Colab rồi bấm Kiểm tra kết nối.'
+          : err.message || 'Không thể chạy kiểm chứng BatchNorm trên backend'
+      setPreBnError(msg)
     } finally {
       setPreBnRunning(false)
     }

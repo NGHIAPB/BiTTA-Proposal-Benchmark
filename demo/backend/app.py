@@ -9,10 +9,10 @@ from typing import Callable
 
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .dataset_loader import CORRUPTIONS_15, SUPPORTED_DATASETS, get_valid_domains
-from .runner import SUPPORTED_METHODS, get_checkpoint_path, get_device_info, stream_live_run
+from .runner import _RUN_LOCK, SUPPORTED_METHODS, get_checkpoint_path, get_device_info, stream_live_run
 from .verifier import run_pre_bn_verification, run_selection_verification
 
 app = FastAPI(title="BiTTA-Proposal Live GPU Backend", version="1.1.0")
@@ -166,17 +166,37 @@ async def live_stream(
     )
 
 
-@app.post("/api/verify/selection")
+@app.api_route("/api/verify/selection", methods=["POST", "GET"])
 def verify_selection(
     seed: int = Query(default=0, ge=0, le=99),
     platt_a: float = Query(default=2.0, gt=0.001, le=50.0),
     platt_b: float = Query(default=-0.8, ge=-20.0, le=20.0),
 ):
-    return run_selection_verification(seed=seed, platt_a=platt_a, platt_b=platt_b)
+    if not _RUN_LOCK.acquire(blocking=False):
+        return JSONResponse(
+            status_code=409,
+            content={"error": "Another live GPU run is active. Stop it before running verification."},
+        )
+    try:
+        return run_selection_verification(seed=seed, platt_a=platt_a, platt_b=platt_b)
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        _RUN_LOCK.release()
 
 
-@app.post("/api/verify/pre-bn")
+@app.api_route("/api/verify/pre-bn", methods=["POST", "GET"])
 def verify_pre_bn(
     seed: int = Query(default=0, ge=0, le=99),
 ):
-    return run_pre_bn_verification(seed=seed)
+    if not _RUN_LOCK.acquire(blocking=False):
+        return JSONResponse(
+            status_code=409,
+            content={"error": "Another live GPU run is active. Stop it before running verification."},
+        )
+    try:
+        return run_pre_bn_verification(seed=seed)
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        _RUN_LOCK.release()

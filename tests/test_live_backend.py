@@ -259,25 +259,33 @@ def test_extract_scalar_label_handles_list_and_array():
 def test_verify_selection_and_pre_bn_endpoints():
     from fastapi.testclient import TestClient
 
+    import conf
     from demo.backend.app import app
 
+    old_args = conf.args
     client = TestClient(app)
+    try:
+        # Simulate fresh GPU backend start where conf.args is still None
+        conf.args = None
 
-    sel_res = client.post("/api/verify/selection?seed=0&platt_a=2.0&platt_b=-0.8")
-    assert sel_res.status_code == 200
-    sel_json = sel_res.json()
-    assert sel_json["passed"] is True
-    assert sel_json["pre_calibration"]["selected_indices"] == sel_json["pre_calibration"]["expected_indices"]
-    assert sel_json["post_calibration"]["selected_indices"] == sel_json["post_calibration"]["expected_indices"]
-    assert len(sel_json["pre_calibration"]["samples"]) == 64
-    assert len(sel_json["post_calibration"]["samples"]) == 64
+        for method in ("post", "get"):
+            sel_res = getattr(client, method)("/api/verify/selection?seed=0&platt_a=2.0&platt_b=-0.8")
+            assert sel_res.status_code == 200
+            sel_json = sel_res.json()
+            assert sel_json["passed"] is True
+            assert sel_json["pre_calibration"]["selected_indices"] == sel_json["pre_calibration"]["expected_indices"]
+            assert sel_json["post_calibration"]["selected_indices"] == sel_json["post_calibration"]["expected_indices"]
+            assert len(sel_json["pre_calibration"]["samples"]) == 64
+            assert len(sel_json["post_calibration"]["samples"]) == 64
 
-    bn_res = client.post("/api/verify/pre-bn?seed=0")
-    assert bn_res.status_code == 200
-    bn_json = bn_res.json()
-    assert bn_json["passed"] is True
-    assert bn_json["bn_delta_at_eval"] == 0.0
-    assert bn_json["bn_delta_after_pre_select"] > 0.0
+            bn_res = getattr(client, method)("/api/verify/pre-bn?seed=0")
+            assert bn_res.status_code == 200
+            bn_json = bn_res.json()
+            assert bn_json["passed"] is True
+            assert bn_json["bn_delta_at_eval"] == 0.0
+            assert bn_json["bn_delta_after_pre_select"] > 0.0
+    finally:
+        conf.args = old_args
 
 
 def test_corruptions_all_15_valid():

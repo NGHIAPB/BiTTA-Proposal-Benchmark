@@ -140,9 +140,6 @@ def run_selection_verification(
 ) -> dict:
     """Verify exact top-3 selection before and after Platt calibration."""
     import conf
-    from learner.bitta import BiTTA
-    from models.ResNet import ResNet18
-    from utils.active_memory import ActivePriorityFIFO
 
     batch_size = 64
     k = 3
@@ -154,7 +151,13 @@ def run_selection_verification(
         args = _make_verify_args(update_every_x=batch_size, n_active_sample=k, seed=seed)
         args.opt["learning_rate"] = 1e-4
         args.opt["weight_decay"] = 0.0
+        # Assign conf.args BEFORE importing learner/utils modules because on CUDA
+        # they evaluate conf.args.gpu_idx at module import time.
         conf.args = args
+
+        from learner.bitta import BiTTA
+        from models.ResNet import ResNet18
+        from utils.active_memory import ActivePriorityFIFO
 
         torch.manual_seed(seed)
         np.random.seed(seed)
@@ -291,8 +294,6 @@ def run_selection_verification(
 def run_pre_bn_verification(seed: int = 0) -> dict:
     """Verify predictions are recorded strictly before BatchNorm running stats update."""
     import conf
-    from learner.bitta import BiTTA
-    from models.ResNet import ResNet18
 
     bs = 16
     old_args = conf.args
@@ -300,7 +301,12 @@ def run_pre_bn_verification(seed: int = 0) -> dict:
         args = _make_verify_args(update_every_x=bs, n_active_sample=3, seed=seed, epoch=1)
         args.opt["learning_rate"] = 1e-4
         args.opt["weight_decay"] = 0.0
+        # Assign conf.args BEFORE importing learner/utils modules because on CUDA
+        # they evaluate conf.args.gpu_idx at module import time.
         conf.args = args
+
+        from learner.bitta import BiTTA
+        from models.ResNet import ResNet18
 
         torch.manual_seed(seed)
         np.random.seed(seed)
