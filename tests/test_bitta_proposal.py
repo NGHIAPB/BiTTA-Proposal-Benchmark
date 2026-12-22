@@ -206,21 +206,34 @@ def test_info_max_cold_start_fallback_va_sau_khi_fit(restore_conf_args, tmp_path
 def test_active_sample_selection_chinh_xac_truoc_va_sau_hieu_chuan(restore_conf_args):
     from demo.backend.verifier import run_selection_verification
 
-    res = run_selection_verification(seed=0, platt_a=2.0, platt_b=-0.8)
+    def fake_loader(corruption: str, n_samples: int, seed: int):
+        rng = np.random.default_rng(int(seed))
+        imgs = rng.integers(0, 256, size=(n_samples, 32, 32, 3), dtype=np.uint8)
+        labels = rng.integers(0, 100, size=(n_samples,), dtype=np.int64)
+        return imgs, labels
+
+    res = run_selection_verification(seed=0, min_batches=2, max_batches=2, data_loader_fn=fake_loader)
     assert res["passed"] is True
     assert res["pre_calibration"]["passed"] is True
     assert res["post_calibration"]["passed"] is True
     assert len(res["pre_calibration"]["selected_indices"]) == 3
     assert len(res["post_calibration"]["selected_indices"]) == 3
+    assert len(res["pre_calibration"]["selected_thumbs"]) == 3
+    assert len(res["post_calibration"]["selected_thumbs"]) == 3
     assert res["pre_calibration"]["selected_indices"] == res["pre_calibration"]["expected_indices"]
     assert res["post_calibration"]["selected_indices"] == res["post_calibration"]["expected_indices"]
-    assert set(res["pre_calibration"]["selected_indices"]) != set(res["post_calibration"]["selected_indices"])
 
 
 def test_evaluation_online_ghi_du_doan_truoc_cap_nhat_bn(restore_conf_args):
     from demo.backend.verifier import run_pre_bn_verification
 
-    res = run_pre_bn_verification(seed=0)
+    def fake_loader(corruption: str, n_samples: int, seed: int):
+        rng = np.random.default_rng(int(seed))
+        imgs = rng.integers(0, 256, size=(n_samples, 32, 32, 3), dtype=np.uint8)
+        labels = rng.integers(0, 100, size=(n_samples,), dtype=np.int64)
+        return imgs, labels
+
+    res = run_pre_bn_verification(seed=0, n_batches=3, data_loader_fn=fake_loader)
     assert res["passed"] is True
     assert res["order_ok"] is True
     assert res["call_order"] == [
@@ -232,3 +245,4 @@ def test_evaluation_online_ghi_du_doan_truoc_cap_nhat_bn(restore_conf_args):
     assert res["bn_layers_checked"] > 0
     assert res["bn_delta_at_eval"] == 0.0
     assert res["bn_delta_after_pre_select"] > 0.0
+    assert len(res["batches"]) == 3

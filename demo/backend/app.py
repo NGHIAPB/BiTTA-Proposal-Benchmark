@@ -168,9 +168,11 @@ async def live_stream(
 
 @app.api_route("/api/verify/selection", methods=["POST", "GET"])
 def verify_selection(
-    seed: int = Query(default=0, ge=0, le=99),
-    platt_a: float = Query(default=2.0, gt=0.001, le=50.0),
-    platt_b: float = Query(default=-0.8, ge=-20.0, le=20.0),
+    seed: int | None = Query(default=None, ge=0, le=999999),
+    corruption: str | None = Query(default=None),
+    offset: int | None = Query(default=None, ge=0, le=9500),
+    min_batches: int = Query(default=8, ge=1, le=16),
+    max_batches: int = Query(default=14, ge=1, le=16),
 ):
     if not _RUN_LOCK.acquire(blocking=False):
         return JSONResponse(
@@ -178,7 +180,15 @@ def verify_selection(
             content={"error": "Another live GPU run is active. Stop it before running verification."},
         )
     try:
-        return run_selection_verification(seed=seed, platt_a=platt_a, platt_b=platt_b)
+        return run_selection_verification(
+            seed=seed,
+            corruption=corruption,
+            offset=offset,
+            min_batches=min_batches,
+            max_batches=max_batches,
+            data_loader_fn=TEST_DATA_LOADER_FN,
+            override_epochs=TEST_OVERRIDE_EPOCHS,
+        )
     except Exception as exc:
         return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
     finally:
@@ -187,7 +197,10 @@ def verify_selection(
 
 @app.api_route("/api/verify/pre-bn", methods=["POST", "GET"])
 def verify_pre_bn(
-    seed: int = Query(default=0, ge=0, le=99),
+    seed: int | None = Query(default=None, ge=0, le=999999),
+    corruption: str | None = Query(default=None),
+    offset: int | None = Query(default=None, ge=0, le=9500),
+    n_batches: int = Query(default=8, ge=2, le=16),
 ):
     if not _RUN_LOCK.acquire(blocking=False):
         return JSONResponse(
@@ -195,7 +208,13 @@ def verify_pre_bn(
             content={"error": "Another live GPU run is active. Stop it before running verification."},
         )
     try:
-        return run_pre_bn_verification(seed=seed)
+        return run_pre_bn_verification(
+            seed=seed,
+            corruption=corruption,
+            offset=offset,
+            n_batches=n_batches,
+            data_loader_fn=TEST_DATA_LOADER_FN,
+        )
     except Exception as exc:
         return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
     finally:

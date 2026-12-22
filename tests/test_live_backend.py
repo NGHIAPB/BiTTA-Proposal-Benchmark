@@ -260,31 +260,61 @@ def test_verify_selection_and_pre_bn_endpoints():
     from fastapi.testclient import TestClient
 
     import conf
-    from demo.backend.app import app
+    import demo.backend.app as app_mod
+
+    def fake_cifar100_loader(corruption: str, n_samples: int, seed: int):
+        rng = np.random.default_rng(int(seed))
+        imgs = rng.integers(0, 256, size=(n_samples, 32, 32, 3), dtype=np.uint8)
+        labels = rng.integers(0, 100, size=(n_samples,), dtype=np.int64)
+        return imgs, labels
 
     old_args = conf.args
-    client = TestClient(app)
+    old_loader = app_mod.TEST_DATA_LOADER_FN
+    old_epochs = app_mod.TEST_OVERRIDE_EPOCHS
+    client = TestClient(app_mod.app)
     try:
         # Simulate fresh GPU backend start where conf.args is still None
         conf.args = None
+        app_mod.TEST_DATA_LOADER_FN = fake_cifar100_loader
+        app_mod.TEST_OVERRIDE_EPOCHS = 1
 
-        for method in ("post", "get"):
-            sel_res = getattr(client, method)("/api/verify/selection?seed=0&platt_a=2.0&platt_b=-0.8")
-            assert sel_res.status_code == 200
-            sel_json = sel_res.json()
-            assert sel_json["passed"] is True
-            assert sel_json["pre_calibration"]["selected_indices"] == sel_json["pre_calibration"]["expected_indices"]
-            assert sel_json["post_calibration"]["selected_indices"] == sel_json["post_calibration"]["expected_indices"]
-            assert len(sel_json["pre_calibration"]["samples"]) == 64
-            assert len(sel_json["post_calibration"]["samples"]) == 64
+        # Selection verification: 2 calls without seed should randomize seed and pass with WebP thumbs
+        sel_r1 = client.post("/api/verify/selection?min_batches=1&max_batches=1")
+        assert sel_r1.status_code == 200
+        j1 = sel_r1.json()
+        sel_r2 = client.get("/api/verify/selection?min_batches=1&max_batches=1")
+        assert sel_r2.status_code == 200
+        j2 = sel_r2.json()
 
-            bn_res = getattr(client, method)("/api/verify/pre-bn?seed=0")
-            assert bn_res.status_code == 200
-            bn_json = bn_res.json()
-            assert bn_json["passed"] is True
-            assert bn_json["bn_delta_at_eval"] == 0.0
-            assert bn_json["bn_delta_after_pre_select"] > 0.0
+        assert j1["seed"] != j2["seed"]
+        for j in (j1, j2):
+            assert j["passed"] is True
+            assert j["dataset"] == "cifar100"
+            assert len(j["pre_calibration"]["samples"]) == 64
+            assert len(j["post_calibration"]["samples"]) == 64
+            assert len(j["pre_calibration"]["selected_thumbs"]) == 3
+            assert len(j["post_calibration"]["selected_thumbs"]) == 3
+            for thumb in j["pre_calibration"]["selected_thumbs"] + j["post_calibration"]["selected_thumbs"]:
+                assert thumb["img_b64"].startswith("data:image/webp;base64,")
+
+        # Pre-BN verification: 2 calls without seed should randomize seed and pass on every batch
+        bn_r1 = client.post("/api/verify/pre-bn?n_batches=2")
+        assert bn_r1.status_code == 200
+        b1 = bn_r1.json()
+        bn_r2 = client.get("/api/verify/pre-bn?n_batches=2")
+        assert bn_r2.status_code == 200
+        b2 = bn_r2.json()
+
+        assert b1["seed"] != b2["seed"]
+        for b in (b1, b2):
+            assert b["passed"] is True
+            assert len(b["batches"]) == 2
+            for item in b["batches"]:
+                assert item["bn_delta_at_eval"] == 0.0
+                assert item["bn_delta_after_pre_select"] > 0.0
     finally:
+        app_mod.TEST_DATA_LOADER_FN = old_loader
+        app_mod.TEST_OVERRIDE_EPOCHS = old_epochs
         conf.args = old_args
 
 

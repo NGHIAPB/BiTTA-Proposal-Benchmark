@@ -10,8 +10,8 @@ import {
   Cpu,
   Loader2,
   Play,
+  RefreshCw,
   Server,
-  ShieldCheck,
   Square,
   XCircle,
 } from 'lucide-react'
@@ -78,19 +78,88 @@ function StatusBadge({ passed, testId, passLabel = 'ĐẠT', failLabel = 'CHƯA 
   )
 }
 
-function ModeBadge({ mode }) {
-  const isLive = mode === 'live_backend'
+function NeutralBadge({ label }) {
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[11px] font-medium ${
-        isLive
-          ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
-          : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
-      }`}
-    >
-      {isLive ? <Cpu className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
-      {isLive ? 'Live Backend (Real-Time)' : 'Verified Snapshot (Offline)'}
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-600/60 bg-slate-800/70 px-3 py-1 font-mono-num text-xs font-medium text-slate-300">
+      {label}
     </span>
+  )
+}
+
+function RunMetaChips({ runCount, corruption, offset, seed, batches, images }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-[11px]">
+      <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-200">
+        Run #{runCount}
+      </span>
+      <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-200">
+        Corruption: <strong className="text-sky-300">{corruption}</strong>
+      </span>
+      <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-200">
+        Offset: <strong className="text-slate-100">#{offset}</strong>
+      </span>
+      <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-200">
+        Seed: <strong className="text-slate-100">{seed}</strong>
+      </span>
+      {batches != null && images != null && (
+        <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-300">
+          {batches} batch ({Number(images).toLocaleString()} ảnh)
+        </span>
+      )}
+    </div>
+  )
+}
+
+function SelectedThumbGrid({ thumbs, accent = 'sky', showCalibrated = false }) {
+  if (!thumbs || thumbs.length === 0) return null
+  const borderClass = accent === 'emerald' ? 'border-emerald-500/40' : 'border-sky-500/40'
+  const idxColor = accent === 'emerald' ? 'text-emerald-300' : 'text-sky-300'
+
+  return (
+    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+      {thumbs.map((item) => (
+        <div
+          key={`thumb-${accent}-${item.idx}`}
+          className={`flex flex-col gap-1.5 rounded-xl border ${borderClass} bg-slate-950/70 p-2`}
+        >
+          <div className="flex items-center justify-between">
+            <span className={`font-mono-num text-[11px] font-semibold ${idxColor}`}>#{item.idx}</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                item.is_correct
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-rose-500/20 text-rose-300'
+              }`}
+            >
+              {item.is_correct ? 'Đúng' : 'Sai'}
+            </span>
+          </div>
+          <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-900">
+            <img
+              src={item.img_b64}
+              alt={`Sample #${item.idx} - ${item.gt_name}`}
+              className="h-20 w-full object-contain [image-rendering:pixelated]"
+            />
+          </div>
+          <div className="space-y-0.5 text-[10px] leading-tight">
+            <div className="truncate text-slate-300" title={item.pred_name}>
+              Dự đoán: <strong className="text-slate-100">{item.pred_name}</strong>
+            </div>
+            <div className="truncate text-slate-400" title={item.gt_name}>
+              Nhãn thật: {item.gt_name}
+            </div>
+            <div className="pt-0.5 font-mono-num text-slate-300">
+              C(x) = {Number(item.conf).toFixed(4)}
+            </div>
+            {showCalibrated && item.p_hat != null && (
+              <div className="font-mono-num text-emerald-300">
+                p̂ = {Number(item.p_hat).toFixed(4)} · h<sub>b</sub> = {Number(item.h_b).toFixed(4)}
+              </div>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -147,14 +216,14 @@ export default function VerificationView({ continuousData, backendGate }) {
     }
   })
   const [healthState, setHealthState] = useState({ state: 'idle', data: null, error: null })
-  const [snapshotLoading, setSnapshotLoading] = useState(true)
-  const [snapshotError, setSnapshotError] = useState(null)
 
   const [selectionResult, setSelectionResult] = useState(null)
+  const [selectionRunCount, setSelectionRunCount] = useState(0)
   const [selectionRunning, setSelectionRunning] = useState(false)
   const [selectionError, setSelectionError] = useState(null)
 
   const [preBnResult, setPreBnResult] = useState(null)
+  const [preBnRunCount, setPreBnRunCount] = useState(0)
   const [preBnRunning, setPreBnRunning] = useState(false)
   const [preBnError, setPreBnError] = useState(null)
 
@@ -192,29 +261,7 @@ export default function VerificationView({ continuousData, backendGate }) {
   }, [backendGate?.online, backendGate?.backendUrl, backendGate?.health])
 
   useEffect(() => {
-    let cancelled = false
-    async function loadSnapshot() {
-      try {
-        const res = await fetch('/data/verification_snapshot.json', { cache: 'no-store' })
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`)
-        }
-        const json = await res.json()
-        if (!cancelled) {
-          if (json?.selection) setSelectionResult(json.selection)
-          if (json?.pre_bn) setPreBnResult(json.pre_bn)
-          setSnapshotLoading(false)
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setSnapshotError(err.message || 'Không tải được dữ liệu kiểm chứng mẫu')
-          setSnapshotLoading(false)
-        }
-      }
-    }
-    loadSnapshot()
     return () => {
-      cancelled = true
       if (esRef.current) {
         esRef.current.close()
         esRef.current = null
@@ -244,7 +291,7 @@ export default function VerificationView({ continuousData, backendGate }) {
     setSelectionRunning(true)
     setSelectionError(null)
     try {
-      const res = await fetch(`${normalizedUrl}/api/verify/selection?seed=0&platt_a=2.0&platt_b=-0.8`, {
+      const res = await fetch(`${normalizedUrl}/api/verify/selection`, {
         method: 'POST',
       })
       if (!res.ok) {
@@ -259,6 +306,7 @@ export default function VerificationView({ continuousData, backendGate }) {
       }
       const data = await res.json()
       setSelectionResult(data)
+      setSelectionRunCount((c) => c + 1)
     } catch (err) {
       const msg =
         err.message === 'Failed to fetch'
@@ -275,7 +323,7 @@ export default function VerificationView({ continuousData, backendGate }) {
     setPreBnRunning(true)
     setPreBnError(null)
     try {
-      const res = await fetch(`${normalizedUrl}/api/verify/pre-bn?seed=0`, {
+      const res = await fetch(`${normalizedUrl}/api/verify/pre-bn`, {
         method: 'POST',
       })
       if (!res.ok) {
@@ -290,6 +338,7 @@ export default function VerificationView({ continuousData, backendGate }) {
       }
       const data = await res.json()
       setPreBnResult(data)
+      setPreBnRunCount((c) => c + 1)
     } catch (err) {
       const msg =
         err.message === 'Failed to fetch'
@@ -564,19 +613,23 @@ export default function VerificationView({ continuousData, backendGate }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {selectionResult && (
+            {selectionResult ? (
               <StatusBadge
                 passed={Boolean(selectionResult.passed)}
                 passLabel="Chọn mẫu: ĐẠT"
                 failLabel="Chọn mẫu: CHƯA ĐẠT"
               />
+            ) : (
+              <NeutralBadge label="Chọn mẫu: CHƯA CHẠY" />
             )}
-            {preBnResult && (
+            {preBnResult ? (
               <StatusBadge
                 passed={Boolean(preBnResult.passed)}
                 passLabel="Thứ tự BN: ĐẠT"
                 failLabel="Thứ tự BN: CHƯA ĐẠT"
               />
+            ) : (
+              <NeutralBadge label="Thứ tự BN: CHƯA CHẠY" />
             )}
           </div>
         </div>
@@ -590,7 +643,7 @@ export default function VerificationView({ continuousData, backendGate }) {
             type="url"
             value={backendUrl}
             onChange={(e) => setBackendUrl(e.target.value)}
-            placeholder="https://xxxx.trycloudflare.com (tuỳ chọn — vẫn xem được snapshot khi offline)"
+            placeholder="https://xxxx.trycloudflare.com (bắt buộc để chạy trực tiếp Tiêu chí 1 & 2A)"
             className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2 font-mono-num text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
           />
           <button
@@ -617,12 +670,6 @@ export default function VerificationView({ continuousData, backendGate }) {
         </div>
       </section>
 
-      {snapshotError && (
-        <div className="glass-card rounded-2xl border border-rose-500/40 p-4 text-xs text-rose-300">
-          Không tải được verified snapshot: {snapshotError}
-        </div>
-      )}
-
       {/* Section 1: Sample Selection Verification */}
       <section data-testid="verify-selection-section" className="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -632,17 +679,16 @@ export default function VerificationView({ continuousData, backendGate }) {
                 Tiêu chí 1 · Kiểm chứng chọn mẫu (Trước &amp; Sau hiệu chuẩn Platt)
               </h3>
               {selectionResult && (
-                <>
-                  <StatusBadge passed={Boolean(selectionResult.passed)} testId="selection-pass-badge" />
-                  <ModeBadge mode={selectionResult.mode} />
-                </>
+                <StatusBadge passed={Boolean(selectionResult.passed)} testId="selection-pass-badge" />
               )}
             </div>
             <p className="mt-1 text-xs text-slate-400">
-              Chạy trực tiếp hàm <code className="text-slate-200">DNN.active_sample_selection</code> trên batch 64 ảnh tất định (k = 3, explore_eps = 0).
-              {selectionResult?.platt_params && (
+              Mỗi lần bấm sẽ chạy một mini-stream ảnh thật CIFAR-100-C ngẫu nhiên (~8 batch = 512 ảnh, random corruption &amp; offset) qua hàm{' '}
+              <code className="text-slate-200">DNN.active_sample_selection</code> (k = 3, explore_eps = 0).
+              {selectionResult?.platt_params && selectionResult.platt_params.a != null && (
                 <span className="ml-1.5 font-mono-num text-emerald-300">
-                  Platt: a = {selectionResult.platt_params.a}, b = {selectionResult.platt_params.b}
+                  Platt fit: a = {selectionResult.platt_params.a}, b = {selectionResult.platt_params.b}
+                  {selectionResult.platt_params.fallback ? ' (fallback)' : ` (${selectionResult.platt_params.n_pairs_at_fit} cặp)`}
                 </span>
               )}
             </p>
@@ -653,13 +699,32 @@ export default function VerificationView({ continuousData, backendGate }) {
             data-testid="run-verify-selection-btn"
             disabled={!normalizedUrl || selectionRunning}
             onClick={handleRunSelectionVerify}
-            title={!normalizedUrl ? 'Nhập Backend URL để chạy trực tiếp trên server' : undefined}
+            title={!normalizedUrl ? 'Kết nối Live GPU Backend để chạy kiểm chứng trực tiếp' : undefined}
             className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/20 px-4 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {selectionRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-            Chạy kiểm chứng Chọn mẫu (Backend)
+            {selectionRunning ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : selectionRunCount > 0 ? (
+              <RefreshCw className="h-4 w-4" />
+            ) : (
+              <Play className="h-4 w-4" />
+            )}
+            {selectionRunCount > 0
+              ? 'Chạy lại với dữ liệu Random mới'
+              : 'Chạy kiểm chứng Chọn mẫu (Random)'}
           </button>
         </div>
+
+        {selectionResult && (
+          <RunMetaChips
+            runCount={selectionRunCount}
+            corruption={selectionResult.corruption}
+            offset={selectionResult.offset}
+            seed={selectionResult.seed}
+            batches={selectionResult.batches_run}
+            images={selectionResult.images_processed}
+          />
+        )}
 
         {selectionError && (
           <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
@@ -667,16 +732,25 @@ export default function VerificationView({ continuousData, backendGate }) {
           </div>
         )}
 
-        {snapshotLoading && !selectionResult ? (
-          <div className="py-10 text-center text-xs text-slate-400">Đang tải dữ liệu kiểm chứng Chọn mẫu...</div>
-        ) : selectionResult ? (
+        {selectionRunning && !selectionResult ? (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-emerald-500/35 bg-slate-900/40 py-10 text-xs text-emerald-200">
+            <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
+            Đang chạy mini-stream ảnh thật CIFAR-100-C ngẫu nhiên (~8 batch) trên GPU Backend...
+          </div>
+        ) : !selectionResult ? (
+          <div className="rounded-xl border border-dashed border-slate-700/80 bg-slate-900/40 px-4 py-8 text-center text-xs text-slate-400">
+            {normalizedUrl
+              ? 'Nhấn "Chạy kiểm chứng Chọn mẫu (Random)" để lấy ngẫu nhiên một luồng ~8 batch (512 ảnh) CIFAR-100-C thật và kiểm tra trực tiếp Top-3 trước/sau hiệu chuẩn Platt.'
+              : 'Tiêu chí 1 chỉ chạy trực tiếp trên Live Backend (không hiển thị bản Offline). Vui lòng kết nối Backend URL từ Google Colab ở thanh trên cùng.'}
+          </div>
+        ) : (
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {/* Pre-calibration */}
             <div className="rounded-xl border border-slate-700/70 bg-slate-900/55 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-semibold text-sky-300 sm:text-sm">
-                    Trước hiệu chuẩn (platt_fitted = False)
+                    Trước hiệu chuẩn (Batch #{selectionResult.pre_calibration?.batch_idx ?? 1} · platt_fitted = False)
                   </h4>
                   <p className="font-mono-num text-[11px] text-slate-400">
                     Quy tắc: {selectionResult.pre_calibration.rule} · Top-3: [{selectionResult.pre_calibration.selected_indices.join(', ')}]
@@ -684,6 +758,12 @@ export default function VerificationView({ continuousData, backendGate }) {
                 </div>
                 <StatusBadge passed={Boolean(selectionResult.pre_calibration.passed)} />
               </div>
+
+              <SelectedThumbGrid
+                thumbs={selectionResult.pre_calibration.selected_thumbs}
+                accent="sky"
+                showCalibrated={false}
+              />
 
               <div className="h-[220px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -735,14 +815,20 @@ export default function VerificationView({ continuousData, backendGate }) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-semibold text-emerald-300 sm:text-sm">
-                    Sau hiệu chuẩn (platt_fitted = True)
+                    Sau hiệu chuẩn (Batch #{selectionResult.post_calibration?.batch_idx ?? 8} · platt_fitted = True)
                   </h4>
                   <p className="font-mono-num text-[11px] text-slate-400">
-                    Top-3: [{selectionResult.post_calibration.selected_indices.join(', ')}] · Trùng với trước Platt: {selectionResult.post_calibration.overlap_with_pre}/3
+                    Top-3: [{selectionResult.post_calibration.selected_indices.join(', ')}] · Trùng với argmin C(x): {selectionResult.post_calibration.overlap_with_pre}/3
                   </p>
                 </div>
                 <StatusBadge passed={Boolean(selectionResult.post_calibration.passed)} />
               </div>
+
+              <SelectedThumbGrid
+                thumbs={selectionResult.post_calibration.selected_thumbs}
+                accent="emerald"
+                showCalibrated={true}
+              />
 
               <div className="h-[220px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -764,7 +850,7 @@ export default function VerificationView({ continuousData, backendGate }) {
                   <span className="h-2.5 w-2.5 rounded-full bg-[#10B981]" /> Top-3 sau hiệu chuẩn (gần p̂ = 0,5)
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#F59E0B]" /> Top-3 trước hiệu chuẩn
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#F59E0B]" /> Top-3 nếu dùng argmin C(x)
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-full bg-[#475569]" /> 58 mẫu còn lại
@@ -804,7 +890,7 @@ export default function VerificationView({ continuousData, backendGate }) {
               </div>
             </div>
           </div>
-        ) : null}
+        )}
       </section>
 
       {/* Section 2: Reproducibility Verification */}
@@ -826,10 +912,7 @@ export default function VerificationView({ continuousData, backendGate }) {
                 2A. Thứ tự ghi dự đoán trước khi cập nhật BatchNorm
               </h4>
               {preBnResult && (
-                <>
-                  <StatusBadge passed={Boolean(preBnResult.passed)} testId="prebn-pass-badge" />
-                  <ModeBadge mode={preBnResult.mode} />
-                </>
+                <StatusBadge passed={Boolean(preBnResult.passed)} testId="prebn-pass-badge" />
               )}
             </div>
 
@@ -840,10 +923,29 @@ export default function VerificationView({ continuousData, backendGate }) {
               onClick={handleRunPreBnVerify}
               className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-sky-500/45 bg-sky-500/15 px-3.5 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {preBnRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              Kiểm tra thứ tự BatchNorm (Backend)
+              {preBnRunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : preBnRunCount > 0 ? (
+                <RefreshCw className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {preBnRunCount > 0
+                ? 'Kiểm tra lại (Random mới)'
+                : 'Kiểm tra thứ tự BatchNorm (Random)'}
             </button>
           </div>
+
+          {preBnResult && (
+            <RunMetaChips
+              runCount={preBnRunCount}
+              corruption={preBnResult.corruption}
+              offset={preBnResult.offset}
+              seed={preBnResult.seed}
+              batches={preBnResult.n_batches}
+              images={preBnResult.images_processed}
+            />
+          )}
 
           {preBnError && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
@@ -851,7 +953,18 @@ export default function VerificationView({ continuousData, backendGate }) {
             </div>
           )}
 
-          {preBnResult && (
+          {preBnRunning && !preBnResult ? (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-sky-500/35 bg-slate-950/40 py-8 text-xs text-sky-200">
+              <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+              Đang kiểm tra thứ tự BatchNorm trên mini-stream ảnh thật CIFAR-100-C (8 batch)...
+            </div>
+          ) : !preBnResult ? (
+            <div className="rounded-xl border border-dashed border-slate-700/80 bg-slate-950/40 px-4 py-6 text-center text-xs text-slate-400">
+              {normalizedUrl
+                ? 'Nhấn "Kiểm tra thứ tự BatchNorm (Random)" để kiểm chứng trên 8 batch (512 ảnh) CIFAR-100-C thật rằng evaluation_online luôn chạy trước khi thống kê BatchNorm thay đổi.'
+                : 'Tiêu chí 2A chỉ chạy trực tiếp trên Live Backend (không hiển thị bản Offline). Vui lòng kết nối Backend URL từ Google Colab ở thanh trên cùng.'}
+            </div>
+          ) : (
             <>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {(preBnResult.call_order || []).map((step, idx) => {
@@ -883,18 +996,57 @@ export default function VerificationView({ continuousData, backendGate }) {
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3">
-                  <div className="text-[11px] text-slate-400">‖ΔBN‖₂ tại evaluation_online</div>
+                  <div className="text-[11px] text-slate-400">‖ΔBN‖₂ max tại evaluation_online</div>
                   <div className="mt-1 font-mono-num text-lg font-bold text-emerald-300">
                     {Number(preBnResult.bn_delta_at_eval).toFixed(6)}
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3">
-                  <div className="text-[11px] text-slate-400">‖ΔBN‖₂ sau pre_active_sample_selection</div>
+                  <div className="text-[11px] text-slate-400">‖ΔBN‖₂ TB sau pre_active_sample_selection</div>
                   <div className="mt-1 font-mono-num text-lg font-bold text-sky-300">
                     {Number(preBnResult.bn_delta_after_pre_select).toFixed(4)}
                   </div>
                 </div>
               </div>
+
+              {Array.isArray(preBnResult.batches) && preBnResult.batches.length > 0 && (
+                <div className="overflow-x-auto pt-1">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-700/70 text-[11px] text-slate-400">
+                        <th className="py-1.5 pr-3">Batch</th>
+                        <th className="py-1.5 pr-3">Thứ tự 4 bước</th>
+                        <th className="py-1.5 pr-3">‖ΔBN‖₂ tại eval</th>
+                        <th className="py-1.5 pr-3">‖ΔBN‖₂ sau pre_select</th>
+                        <th className="py-1.5 text-right">Kết quả</th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono-num">
+                      {preBnResult.batches.map((b) => (
+                        <tr key={`prebn-b-${b.batch_idx}`} className="border-b border-slate-800/70 text-slate-200">
+                          <td className="py-1.5 pr-3 font-medium">#{b.batch_idx}</td>
+                          <td className="py-1.5 pr-3">
+                            <span className={b.order_ok ? 'text-emerald-300' : 'text-rose-300'}>
+                              {b.order_ok ? '✓ Đúng thứ tự' : '✗ Sai thứ tự'}
+                            </span>
+                          </td>
+                          <td className="py-1.5 pr-3 text-emerald-300">
+                            {Number(b.bn_delta_at_eval).toFixed(6)}
+                          </td>
+                          <td className="py-1.5 pr-3 text-sky-300">
+                            {Number(b.bn_delta_after_pre_select).toFixed(4)}
+                          </td>
+                          <td className="py-1.5 text-right">
+                            <span className={b.passed ? 'text-emerald-300' : 'text-rose-300'}>
+                              {b.passed ? 'ĐẠT' : 'LỖI'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </>
           )}
         </div>

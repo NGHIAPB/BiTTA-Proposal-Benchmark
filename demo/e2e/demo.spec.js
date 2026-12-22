@@ -1056,20 +1056,15 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
       pageErrors.push(err.message)
     })
 
-    const mockBackendUrl = 'https://mock-verify.trycloudflare.com'
-    await page.route(`${mockBackendUrl}/api/health`, async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ status: 'ok', device: 'cuda', gpu_name: 'NVIDIA L4' }),
-      })
-    })
-    await page.route(`${mockBackendUrl}/api/verify/selection*`, async (route) => {
+    const TINY_WEBP =
+      'data:image/webp;base64,UklGRjAAAABXRUJQVlA4ICQAAABQAQCdASoCAAIAAUAmJaAABOOAAPDP//d5v/+3m//7eb/fkAA='
+
+    const makeSelectionPayload = ({ corruption, offset, seed, preIdx, postIdx }) => {
       const preSamples = Array.from({ length: 64 }, (_, i) => ({
         idx: i,
         conf: Number((0.03 + (i / 63) * 0.94).toFixed(4)),
         rank_lowest_conf: i + 1,
-        selected: i < 3,
+        selected: preIdx.includes(i),
       }))
       const postSamples = Array.from({ length: 64 }, (_, i) => {
         const conf = Number((0.03 + (i / 63) * 0.94).toFixed(4))
@@ -1083,66 +1078,133 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
           dist_05: Number(dist05.toFixed(4)),
           h_b: Number(hb.toFixed(4)),
           rank_closest_05: 0,
-          selected: i === 30 || i === 31 || i === 32,
-          selected_pre: i < 3,
+          selected: postIdx.includes(i),
+          selected_pre: preIdx.includes(i),
         }
       })
+      const makeThumbs = (indices, isPost) =>
+        indices.map((idx, pos) => ({
+          idx,
+          img_b64: TINY_WEBP,
+          gt_idx: idx,
+          gt_name: pos === 0 ? 'apple' : pos === 1 ? 'bear' : 'bus',
+          pred_idx: pos === 0 ? idx : idx + 1,
+          pred_name: pos === 0 ? 'apple' : pos === 1 ? 'lion' : 'truck',
+          is_correct: pos === 0,
+          conf: Number((0.12 + pos * 0.08).toFixed(4)),
+          p_hat: isPost ? 0.501 : null,
+          dist_05: isPost ? 0.001 : null,
+          h_b: isPost ? 0.6931 : null,
+        }))
+
+      return {
+        passed: true,
+        mode: 'live_backend',
+        dataset: 'cifar100',
+        corruption,
+        offset,
+        seed,
+        weights_loaded: true,
+        batches_run: 8,
+        images_processed: 512,
+        batch_size: 64,
+        k: 3,
+        platt_params: { a: 2.0, b: -0.8, n_pairs_at_fit: 21, fallback: false },
+        pre_calibration: {
+          batch_idx: 1,
+          passed: true,
+          rule: 'mc_conf (argmin C(x))',
+          selected_indices: preIdx,
+          expected_indices: preIdx,
+          samples: preSamples,
+          selected_thumbs: makeThumbs(preIdx, false),
+        },
+        post_calibration: {
+          batch_idx: 8,
+          passed: true,
+          rule: 'info_max (argmax h_b(p_hat) = argmin |p_hat - 0.5|)',
+          selected_indices: postIdx,
+          expected_indices: postIdx,
+          overlap_with_pre: 0,
+          samples: postSamples,
+          selected_thumbs: makeThumbs(postIdx, true),
+        },
+        checked_at: '2026-12-22T07:30:00Z',
+      }
+    }
+
+    const mockBackendUrl = 'https://mock-verify.trycloudflare.com'
+    let selCallCount = 0
+    await page.route(`${mockBackendUrl}/api/health`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          passed: true,
-          mode: 'live_backend',
-          batch_size: 64,
-          k: 3,
-          seed: 0,
-          platt_params: { a: 2.0, b: -0.8 },
-          pre_calibration: {
-            passed: true,
-            rule: 'mc_conf (argmin C(x))',
-            selected_indices: [0, 1, 2],
-            expected_indices: [0, 1, 2],
-            samples: preSamples,
-          },
-          post_calibration: {
-            passed: true,
-            rule: 'info_max (argmax h_b(p_hat) = argmin |p_hat - 0.5|)',
-            selected_indices: [30, 31, 32],
-            expected_indices: [30, 31, 32],
-            overlap_with_pre: 0,
-            samples: postSamples,
-          },
-          checked_at: '2026-12-22T07:30:00Z',
-        }),
+        body: JSON.stringify({ status: 'ok', device: 'cuda', gpu_name: 'NVIDIA L4' }),
+      })
+    })
+    await page.route(`${mockBackendUrl}/api/verify/selection*`, async (route) => {
+      selCallCount += 1
+      const payload =
+        selCallCount === 1
+          ? makeSelectionPayload({
+              corruption: 'gaussian_noise',
+              offset: 128,
+              seed: 101010,
+              preIdx: [0, 1, 2],
+              postIdx: [30, 31, 32],
+            })
+          : makeSelectionPayload({
+              corruption: 'snow',
+              offset: 2048,
+              seed: 202020,
+              preIdx: [4, 5, 6],
+              postIdx: [40, 41, 42],
+            })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(payload),
       })
     })
     await page.route(`${mockBackendUrl}/api/verify/pre-bn*`, async (route) => {
+      const order = [
+        'evaluation_online',
+        'pre_active_sample_selection',
+        'active_sample_selection',
+        'test_time_adaptation',
+      ]
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           passed: true,
           mode: 'live_backend',
-          seed: 0,
-          batch_size: 16,
+          dataset: 'cifar100',
+          corruption: 'fog',
+          offset: 512,
+          seed: 303030,
+          weights_loaded: true,
+          n_batches: 3,
+          images_processed: 192,
+          batch_size: 64,
           bn_layers_checked: 20,
-          call_order: [
-            'evaluation_online',
-            'pre_active_sample_selection',
-            'active_sample_selection',
-            'test_time_adaptation',
-          ],
-          expected_order: [
-            'evaluation_online',
-            'pre_active_sample_selection',
-            'active_sample_selection',
-            'test_time_adaptation',
-          ],
+          call_order: order,
+          expected_order: order,
           order_ok: true,
           bn_delta_at_eval: 0.0,
           bn_delta_after_pre_select: 42.125,
           eval_before_bn_update: true,
           bn_updated_after_eval: true,
+          batches: [1, 2, 3].map((b) => ({
+            batch_idx: b,
+            call_order: order,
+            order_ok: true,
+            bn_delta_at_eval: 0.0,
+            bn_delta_after_pre_select: 40 + b,
+            eval_before_bn_update: true,
+            bn_updated_after_eval: true,
+            passed: true,
+          })),
           checked_at: '2026-12-22T07:30:00Z',
         }),
       })
@@ -1167,24 +1229,41 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: 'Kiểm chứng tiêu chí đánh giá' }).click()
 
-    // Offline verified snapshot renders ĐẠT badges & authentic log numbers
+    // No offline snapshot for Criteria 1 & 2A; Tier 1 log check for Criterion 2B still visible
     await expect(page.getByTestId('verify-selection-section')).toBeVisible()
-    await expect(page.getByTestId('selection-pass-badge')).toContainText('ĐẠT')
-    await expect(page.getByTestId('prebn-pass-badge')).toContainText('ĐẠT')
+    await expect(page.getByText('Verified Snapshot (Offline)')).toHaveCount(0)
+    await expect(page.getByTestId('selection-pass-badge')).toHaveCount(0)
+    await expect(page.getByTestId('prebn-pass-badge')).toHaveCount(0)
     await expect(page.getByTestId('verify-repro-section')).toContainText('62.71%')
     await expect(page.getByTestId('verify-repro-section')).toContainText('64.16%')
 
-    // Connect mock backend and run live verification buttons
+    // Connect mock backend and run live random verification buttons
     await page.getByPlaceholder(/trycloudflare\.com/i).fill(mockBackendUrl)
     await page.getByRole('button', { name: 'Kiểm tra kết nối' }).click()
     await expect(page.getByText('NVIDIA L4', { exact: true })).toBeVisible()
 
+    // First click on Criterion 1 -> Run #1, gaussian_noise, thumbnails visible
     await page.getByTestId('run-verify-selection-btn').click()
-    await expect(page.getByTestId('verify-selection-section')).toContainText('Live Backend (Real-Time)')
+    await expect(page.getByTestId('selection-pass-badge')).toContainText('ĐẠT')
+    await expect(page.getByTestId('verify-selection-section')).toContainText('Run #1')
+    await expect(page.getByTestId('verify-selection-section')).toContainText('gaussian_noise')
     await expect(page.getByTestId('verify-selection-section')).toContainText('[0, 1, 2]')
     await expect(page.getByTestId('verify-selection-section')).toContainText('[30, 31, 32]')
+    await expect(page.getByTestId('verify-selection-section').locator('img[src^="data:image/webp;base64,"]')).toHaveCount(6)
 
+    // Second click on Criterion 1 -> Run #2, snow, new indices
+    await page.getByTestId('run-verify-selection-btn').click()
+    await expect(page.getByTestId('verify-selection-section')).toContainText('Run #2')
+    await expect(page.getByTestId('verify-selection-section')).toContainText('snow')
+    await expect(page.getByTestId('verify-selection-section')).toContainText('[4, 5, 6]')
+    await expect(page.getByTestId('verify-selection-section')).toContainText('[40, 41, 42]')
+
+    // Run Criterion 2A -> Run #1, per-batch table
     await page.getByTestId('run-verify-prebn-btn').click()
+    await expect(page.getByTestId('prebn-pass-badge')).toContainText('ĐẠT')
+    await expect(page.getByTestId('verify-repro-section')).toContainText('Run #1')
+    await expect(page.getByTestId('verify-repro-section')).toContainText('fog')
+    await expect(page.getByTestId('verify-repro-section')).toContainText('0.000000')
     await expect(page.getByTestId('verify-repro-section')).toContainText('42.1250')
 
     await page.getByLabel('Chọn số ảnh mỗi nhiễu').selectOption('512')
