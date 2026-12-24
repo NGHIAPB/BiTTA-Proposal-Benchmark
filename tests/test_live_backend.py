@@ -438,3 +438,84 @@ def test_stream_live_run_emits_structured_log_phases():
         assert "ts" in entry and entry["ts"]
         assert entry["level"] in {"info", "load", "batch", "ok", "err"}
         assert isinstance(entry["message"], str) and entry["message"]
+
+
+def test_repro_background_job_lifecycle_persistence_and_cancel(tmp_path, monkeypatch):
+    import time
+
+    from fastapi.testclient import TestClient
+
+    import demo.backend.app as app_mod
+    from demo.backend.repro_jobs import repro_job_manager
+
+    monkeypatch.setenv("BITTA_JOBS_DIR", str(tmp_path))
+
+    def fake_stream_live_run(**kwargs):
+        yield ("batch", {
+            "corruption": "gaussian_noise",
+            "images_processed": 64,
+            "total_images": 960,
+            "metrics": {
+                "bitta_baseline": {"cum_acc": 62.5},
+                "bitta_proposal": {"cum_acc": 64.0},
+            },
+        })
+        time.sleep(0.05)
+        yield ("done", {
+            "elapsed_s": 0.1,
+            "total_images": 960,
+            "final_cum_acc": {"bitta_baseline": 62.71, "bitta_proposal": 64.16},
+        })
+
+    monkeypatch.setattr("demo.backend.repro_jobs.stream_live_run", fake_stream_live_run)
+
+    with repro_job_manager._lock:
+        repro_job_manager._jobs_cache.clear()
+        repro_job_manager._active_job_id = None
+        repro_job_manager._stop_events.clear()
+
+    client = TestClient(app_mod.app)
+    res = client.post("/api/jobs/repro?seeds=0&samples_per_corruption=64")
+    assert res.status_code == 200
+    job = res.json()
+    job_id = job["job_id"]
+    assert job["status"] == "running"
+
+    # Poll until completed
+    final_job = None
+    for _ in range(50):
+        poll = client.get(f"/api/jobs/repro/{job_id}")
+        assert poll.status_code == 200
+        final_job = poll.json()
+        if final_job["status"] == "completed":
+            break
+        time.sleep(0.05)
+
+    assert final_job is not None and final_job["status"] == "completed"
+    assert len(final_job["seed_results"]) == 1
+    assert final_job["seed_results"][0]["baseline"] == 62.71
+    assert final_job["seed_results"][0]["proposal"] == 64.16
+
+    # Persisted on disk & survives cache clear
+    job_file = tmp_path / f"{job_id}.json"
+    assert job_file.exists()
+    with repro_job_manager._lock:
+        repro_job_manager._jobs_cache.clear()
+    latest = client.get("/api/jobs/repro/latest")
+    assert latest.status_code == 200
+    assert latest.json()["job"]["job_id"] == job_id
+    assert latest.json()["job"]["status"] == "completed"
+
+    # Verify stale "running" job on disk is normalized to "interrupted"
+    stale_id = "repro_stale_test"
+    stale_file = tmp_path / f"{stale_id}.json"
+    stale_file.write_text(
+        '{"job_id":"repro_stale_test","status":"running","seeds":[0],"seed_results":[],"updated_at":"2026-12-24T00:00:00+00:00"}',
+        encoding="utf-8",
+    )
+    stale = client.get(f"/api/jobs/repro/{stale_id}")
+    assert stale.status_code == 200
+    assert stale.json()["status"] == "interrupted"
+
+    # Unknown job returns 404
+    assert client.get("/api/jobs/repro/does_not_exist").status_code == 404

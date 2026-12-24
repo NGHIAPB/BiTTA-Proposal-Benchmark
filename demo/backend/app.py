@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .dataset_loader import CORRUPTIONS_15, SUPPORTED_DATASETS, get_valid_domains
+from .repro_jobs import repro_job_manager
 from .runner import _RUN_LOCK, SUPPORTED_METHODS, get_checkpoint_path, get_device_info, stream_live_run
 from .verifier import run_pre_bn_verification, run_selection_verification
 
@@ -219,3 +220,75 @@ def verify_pre_bn(
         return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
     finally:
         _RUN_LOCK.release()
+
+
+def _parse_seeds(seeds_str: str) -> list[int]:
+    raw = str(seeds_str or "").strip().lower()
+    if raw == "all":
+        return [0, 1, 2]
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("seeds cannot be empty.")
+    out: list[int] = []
+    for p in parts:
+        s = int(p)
+        if s not in (0, 1, 2):
+            raise ValueError(f"Invalid seed: {s}. Allowed: 0, 1, 2, or all.")
+        if s not in out:
+            out.append(s)
+    return out
+
+
+@app.post("/api/jobs/repro")
+def create_repro_job(
+    seeds: str = Query(default="0", description="0 | 1 | 2 | all | comma-separated"),
+    samples_per_corruption: int = Query(default=9984, ge=64, le=10000),
+):
+    try:
+        seed_list = _parse_seeds(seeds)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    try:
+        job = repro_job_manager.start_job(
+            seeds=seed_list,
+            samples_per_corruption=samples_per_corruption,
+            data_loader_fn=TEST_DATA_LOADER_FN,
+            override_epochs=TEST_OVERRIDE_EPOCHS,
+        )
+        return job
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    except RuntimeError as exc:
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
+
+
+@app.get("/api/jobs/repro/latest")
+def get_latest_repro_job():
+    try:
+        return {"job": repro_job_manager.get_latest_job()}
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
+
+
+@app.get("/api/jobs/repro/{job_id}")
+def get_repro_job(job_id: str):
+    try:
+        job = repro_job_manager.get_job(job_id)
+        if job is None:
+            return JSONResponse(status_code=404, content={"error": f"Job not found: {job_id}"})
+        return job
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
+
+
+@app.post("/api/jobs/repro/{job_id}/cancel")
+def cancel_repro_job(job_id: str):
+    try:
+        job = repro_job_manager.cancel_job(job_id)
+        if job is None:
+            return JSONResponse(status_code=404, content={"error": f"Job not found: {job_id}"})
+        return job
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})

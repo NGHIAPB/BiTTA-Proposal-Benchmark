@@ -1209,20 +1209,104 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
         }),
       })
     })
-    await page.route(`${mockBackendUrl}/api/live/stream*`, async (route) => {
-      const sseBody = [
-        'event: batch',
-        'data: {"batch_idx":0,"images_processed":64,"total_images":960,"corruption":"gaussian_noise","metrics":{"bitta_baseline":{"cum_acc":62.7},"bitta_proposal":{"cum_acc":64.15}}}',
-        '',
-        'event: done',
-        'data: {"total_batches":15,"total_images":960,"elapsed_s":3.2,"final_cum_acc":{"bitta_baseline":62.71,"bitta_proposal":64.16}}',
-        '',
-        '',
-      ].join('\n')
+    let pollCount = 0
+    const mockJobId = 'repro_20261224_091500_abc123'
+    await page.route(`${mockBackendUrl}/api/jobs/repro/latest`, async (route) => {
       await route.fulfill({
         status: 200,
-        contentType: 'text/event-stream',
-        body: sseBody,
+        contentType: 'application/json',
+        body: JSON.stringify({ job: null }),
+      })
+    })
+    await page.route(`${mockBackendUrl}/api/jobs/repro?*`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          job_id: mockJobId,
+          status: 'running',
+          dataset: 'cifar100',
+          setting: 'Continuous Shift',
+          seeds: [0],
+          samples_per_corruption: 512,
+          started_at: '2026-12-24T02:15:00Z',
+          updated_at: '2026-12-24T02:15:00Z',
+          progress: {
+            seed: 0,
+            seed_idx: 1,
+            total_seeds: 1,
+            processed_images: 64,
+            total_images: 960,
+            corruption: 'gaussian_noise',
+            baseline: 62.7,
+            proposal: 64.15,
+          },
+          seed_results: [],
+          multi_seed_mean: null,
+        }),
+      })
+    })
+    await page.route(`${mockBackendUrl}/api/jobs/repro/${mockJobId}`, async (route) => {
+      pollCount += 1
+      if (pollCount === 2) {
+        await route.abort('internetdisconnected')
+        return
+      }
+      if (pollCount >= 3) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            job_id: mockJobId,
+            status: 'completed',
+            dataset: 'cifar100',
+            setting: 'Continuous Shift',
+            seeds: [0],
+            samples_per_corruption: 512,
+            started_at: '2026-12-24T02:15:00Z',
+            updated_at: '2026-12-24T02:15:06Z',
+            finished_at: '2026-12-24T02:15:06Z',
+            progress: null,
+            seed_results: [
+              {
+                seed: 0,
+                baseline: 62.71,
+                proposal: 64.16,
+                elapsed_s: 3.2,
+                samples_per_corruption: 512,
+                total_images: 960,
+              },
+            ],
+            multi_seed_mean: null,
+          }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          job_id: mockJobId,
+          status: 'running',
+          dataset: 'cifar100',
+          setting: 'Continuous Shift',
+          seeds: [0],
+          samples_per_corruption: 512,
+          started_at: '2026-12-24T02:15:00Z',
+          updated_at: '2026-12-24T02:15:02Z',
+          progress: {
+            seed: 0,
+            seed_idx: 1,
+            total_seeds: 1,
+            processed_images: 128,
+            total_images: 960,
+            corruption: 'gaussian_noise',
+            baseline: 62.7,
+            proposal: 64.15,
+          },
+          seed_results: [],
+          multi_seed_mean: null,
+        }),
       })
     })
 
@@ -1268,10 +1352,13 @@ test.describe('BiTTA-Proposal CIFAR-100-C Web Demo E2E', () => {
 
     await page.getByLabel('Chọn số ảnh mỗi nhiễu').selectOption('512')
     await page.getByTestId('run-live-repro-btn').click()
+    await expect(page.getByTestId('verify-repro-section')).toContainText(mockJobId)
+    await expect(page.getByTestId('repro-reconnecting-banner')).toBeVisible({ timeout: 6000 })
+    await expect(page.getByTestId('repro-reconnecting-banner')).toHaveCount(0, { timeout: 6000 })
     await expect(page.getByTestId('verify-repro-section')).toContainText('BiTTA gốc Live')
     await expect(page.getByTestId('verify-repro-section')).toContainText('+0.00%')
 
-    expect(consoleErrors).toEqual([])
+    expect(consoleErrors.filter((e) => !e.includes('ERR_INTERNET_DISCONNECTED'))).toEqual([])
     expect(pageErrors).toEqual([])
   })
 })

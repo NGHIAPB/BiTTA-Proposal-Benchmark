@@ -229,18 +229,75 @@ export default function VerificationView({ continuousData, backendGate }) {
 
   const [showAllCorruptions, setShowAllCorruptions] = useState(false)
 
-  // Live CIFAR-100-C Continuous reproduction state
+  // Live CIFAR-100-C Continuous reproduction state (persistent Background Job)
   const [reproSeedMode, setReproSeedMode] = useState('0') // '0' | '1' | '2' | 'all'
   const [reproSamples, setReproSamples] = useState(9984)
+  const [reproJobId, setReproJobId] = useState(null)
+  const [reproJobStatus, setReproJobStatus] = useState('idle') // 'idle' | 'running' | 'completed' | 'cancelled' | 'failed' | 'interrupted'
   const [reproRunning, setReproRunning] = useState(false)
+  const [reproDisconnected, setReproDisconnected] = useState(false)
+  const [reproUpdatedAt, setReproUpdatedAt] = useState(null)
   const [reproError, setReproError] = useState(null)
   const [reproProgress, setReproProgress] = useState(null)
   const [reproSeedResults, setReproSeedResults] = useState([]) // [{ seed, baseline, proposal, elapsedS, samplesPerCorr }]
 
-  const esRef = useRef(null)
-  const cancelQueueRef = useRef(false)
+  const pollTimerRef = useRef(null)
 
   const normalizedUrl = useMemo(() => normalizeBaseUrl(backendUrl), [backendUrl])
+
+  function applyJobSnapshot(job) {
+    if (!job || !job.job_id) return
+    const status = job.status || 'idle'
+    const isRunning = status === 'running'
+    setReproJobId(job.job_id)
+    setReproJobStatus(status)
+    setReproRunning(isRunning)
+    setReproUpdatedAt(job.updated_at || null)
+    setReproError(job.error || null)
+
+    if (isRunning && job.progress) {
+      setReproProgress({
+        seed: job.progress.seed ?? 0,
+        seedIdx: job.progress.seed_idx ?? 1,
+        totalSeeds: job.progress.total_seeds ?? 1,
+        processedImages: job.progress.processed_images ?? 0,
+        totalImages: job.progress.total_images ?? 0,
+        corruption: job.progress.corruption || '',
+        baseline: job.progress.baseline != null ? Number(job.progress.baseline) : null,
+        proposal: job.progress.proposal != null ? Number(job.progress.proposal) : null,
+      })
+    } else if (!isRunning) {
+      setReproProgress(null)
+    }
+
+    if (Array.isArray(job.seed_results)) {
+      const mapped = job.seed_results.map((r) => ({
+        seed: r.seed,
+        baseline: r.baseline != null ? Number(r.baseline) : null,
+        proposal: r.proposal != null ? Number(r.proposal) : null,
+        elapsedS: r.elapsed_s ?? null,
+        samplesPerCorr: r.samples_per_corruption ?? job.samples_per_corruption ?? reproSamples,
+        totalImages: r.total_images ?? 0,
+      }))
+      setReproSeedResults(mapped)
+    }
+  }
+
+  async function fetchLatestReproJob(baseUrl) {
+    const clean = normalizeBaseUrl(baseUrl)
+    if (!clean) return
+    try {
+      const res = await fetch(`${clean}/api/jobs/repro/latest`)
+      if (!res.ok) return
+      const json = await res.json()
+      if (json?.job) {
+        setReproDisconnected(false)
+        applyJobSnapshot(json.job)
+      }
+    } catch {
+      // Ignore transient lookup failures on initial load
+    }
+  }
 
   useEffect(() => {
     try {
@@ -261,14 +318,59 @@ export default function VerificationView({ continuousData, backendGate }) {
   }, [backendGate?.online, backendGate?.backendUrl, backendGate?.health])
 
   useEffect(() => {
-    return () => {
-      if (esRef.current) {
-        esRef.current.close()
-        esRef.current = null
-      }
-      cancelQueueRef.current = true
+    if (normalizedUrl) {
+      fetchLatestReproJob(normalizedUrl)
     }
-  }, [])
+  }, [normalizedUrl])
+
+  useEffect(() => {
+    if (!reproRunning || !reproJobId || !normalizedUrl) {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+      return
+    }
+
+    let cancelled = false
+    async function pollOnce() {
+      try {
+        const res = await fetch(`${normalizedUrl}/api/jobs/repro/${encodeURIComponent(reproJobId)}`)
+        if (!res.ok) {
+          if (res.status === 404) {
+            if (!cancelled) {
+              setReproRunning(false)
+              setReproProgress(null)
+              setReproDisconnected(false)
+            }
+            return
+          }
+          throw new Error(`HTTP ${res.status}`)
+        }
+        const job = await res.json()
+        if (!cancelled) {
+          setReproDisconnected(false)
+          applyJobSnapshot(job)
+        }
+      } catch {
+        // Keep job marked as running on transient network drop; auto-retry next tick.
+        if (!cancelled) {
+          setReproDisconnected(true)
+        }
+      }
+    }
+
+    pollOnce()
+    pollTimerRef.current = setInterval(pollOnce, 2000)
+
+    return () => {
+      cancelled = true
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+    }
+  }, [reproRunning, reproJobId, normalizedUrl])
 
   async function handleCheckHealth() {
     if (!normalizedUrl) {
@@ -281,6 +383,7 @@ export default function VerificationView({ continuousData, backendGate }) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       setHealthState({ state: 'connected', data, error: null })
+      fetchLatestReproJob(normalizedUrl)
     } catch (err) {
       setHealthState({ state: 'error', data: null, error: err.message || 'Kết nối thất bại' })
     }
@@ -350,110 +453,24 @@ export default function VerificationView({ continuousData, backendGate }) {
     }
   }
 
-  function handleStopRepro() {
-    cancelQueueRef.current = true
-    if (esRef.current) {
-      esRef.current.close()
-      esRef.current = null
+  async function handleStopRepro() {
+    if (!normalizedUrl || !reproJobId) {
+      setReproRunning(false)
+      setReproProgress(null)
+      return
     }
-    setReproRunning(false)
-    setReproProgress(null)
-  }
-
-  function runSingleSeedStream(seedVal, samplesPerCorr, seedIdx, totalSeeds) {
-    return new Promise((resolve, reject) => {
-      const params = new URLSearchParams({
-        dataset: 'cifar100',
-        corruptions: CORRUPTIONS_15.join(','),
-        samples_per_corruption: String(samplesPerCorr),
-        methods: 'bitta_proposal,bitta_baseline',
-        seed: String(seedVal),
-        reset_per_corruption: 'false',
+    try {
+      const res = await fetch(`${normalizedUrl}/api/jobs/repro/${encodeURIComponent(reproJobId)}/cancel`, {
+        method: 'POST',
       })
-
-      const es = new EventSource(`${normalizedUrl}/api/live/stream?${params.toString()}`)
-      esRef.current = es
-      let latestProp = null
-      let latestBase = null
-      let finished = false
-
-      setReproProgress({
-        seed: seedVal,
-        seedIdx,
-        totalSeeds,
-        processedImages: 0,
-        totalImages: CORRUPTIONS_15.length * samplesPerCorr,
-        corruption: CORRUPTIONS_15[0],
-        baseline: null,
-        proposal: null,
-      })
-
-      es.addEventListener('batch', (ev) => {
-        try {
-          const payload = JSON.parse(ev.data)
-          const pAcc = payload.metrics?.bitta_proposal?.cum_acc
-          const bAcc = payload.metrics?.bitta_baseline?.cum_acc
-          if (pAcc != null) latestProp = Number(pAcc)
-          if (bAcc != null) latestBase = Number(bAcc)
-          setReproProgress({
-            seed: seedVal,
-            seedIdx,
-            totalSeeds,
-            processedImages: payload.images_processed || 0,
-            totalImages: payload.total_images || CORRUPTIONS_15.length * samplesPerCorr,
-            corruption: payload.corruption || '',
-            baseline: latestBase,
-            proposal: latestProp,
-          })
-        } catch {
-          // Ignore malformed batch packet
-        }
-      })
-
-      es.addEventListener('done', (ev) => {
-        finished = true
-        es.close()
-        esRef.current = null
-        try {
-          const payload = JSON.parse(ev.data)
-          const bFinal = payload.final_cum_acc?.bitta_baseline ?? latestBase
-          const pFinal = payload.final_cum_acc?.bitta_proposal ?? latestProp
-          resolve({
-            seed: seedVal,
-            baseline: bFinal != null ? Number(bFinal) : null,
-            proposal: pFinal != null ? Number(pFinal) : null,
-            elapsedS: payload.elapsed_s ?? null,
-            samplesPerCorr,
-            totalImages: payload.total_images ?? CORRUPTIONS_15.length * samplesPerCorr,
-          })
-        } catch {
-          resolve({
-            seed: seedVal,
-            baseline: latestBase,
-            proposal: latestProp,
-            elapsedS: null,
-            samplesPerCorr,
-            totalImages: CORRUPTIONS_15.length * samplesPerCorr,
-          })
-        }
-      })
-
-      es.addEventListener('error', (ev) => {
-        if (finished) return
-        let msg = 'Mất kết nối SSE khi đang chạy tái lập.'
-        if (ev.data) {
-          try {
-            const payload = JSON.parse(ev.data)
-            msg = payload.message || msg
-          } catch {
-            // Keep fallback message
-          }
-        }
-        es.close()
-        esRef.current = null
-        reject(new Error(msg))
-      })
-    })
+      if (res.ok) {
+        const job = await res.json()
+        setReproDisconnected(false)
+        applyJobSnapshot(job)
+      }
+    } catch {
+      setReproError('Không gửi được lệnh dừng do mất kết nối mạng. Thử lại khi có mạng.')
+    }
   }
 
   async function handleStartRepro() {
@@ -461,31 +478,30 @@ export default function VerificationView({ continuousData, backendGate }) {
       setReproError('Vui lòng nhập Backend URL trước khi chạy tái lập Live.')
       return
     }
-    handleStopRepro()
-    cancelQueueRef.current = false
     setReproError(null)
-    setReproRunning(true)
-
-    const seeds = reproSeedMode === 'all' ? [0, 1, 2] : [Number(reproSeedMode)]
-    const collected = []
-
+    setReproDisconnected(false)
     try {
-      for (let i = 0; i < seeds.length; i++) {
-        if (cancelQueueRef.current) break
-        const res = await runSingleSeedStream(seeds[i], reproSamples, i + 1, seeds.length)
-        collected.push(res)
-        setReproSeedResults((prev) => {
-          const filtered = prev.filter((item) => item.seed !== res.seed)
-          return [...filtered, res].sort((a, b) => a.seed - b.seed)
-        })
+      const params = new URLSearchParams({
+        seeds: reproSeedMode,
+        samples_per_corruption: String(reproSamples),
+      })
+      const res = await fetch(`${normalizedUrl}/api/jobs/repro?${params.toString()}`, {
+        method: 'POST',
+      })
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`
+        try {
+          const errJson = await res.json()
+          msg = errJson?.error || errJson?.detail || msg
+        } catch {
+          // Keep HTTP status fallback
+        }
+        throw new Error(msg)
       }
+      const job = await res.json()
+      applyJobSnapshot(job)
     } catch (err) {
-      if (!cancelQueueRef.current) {
-        setReproError(err.message || 'Lỗi khi chạy tái lập trên backend.')
-      }
-    } finally {
-      setReproRunning(false)
-      setReproProgress(null)
+      setReproError(err.message || 'Không thể khởi tạo Background Job trên backend.')
     }
   }
 
@@ -1210,12 +1226,32 @@ export default function VerificationView({ continuousData, backendGate }) {
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h4 className="text-xs font-semibold text-slate-100 sm:text-sm">
-                2B · Tầng 2 — Chạy tái lập trực tiếp trên GPU Backend (15 nhiễu nối tiếp)
+                2B · Tầng 2 — Chạy tái lập nền trên GPU Backend (Background Job · 15 nhiễu nối tiếp)
               </h4>
               <p className="text-[11px] text-slate-400">
-                Gửi trực tiếp <code className="text-slate-300">reset_per_corruption=false</code> tới{' '}
-                <code className="text-slate-300">/api/live/stream</code> và đối chiếu kết quả live với mốc 62,71% / 64,16%.
+                Chạy độc lập qua <code className="text-slate-300">/api/jobs/repro</code> (lưu JSON vào Google Drive trên Colab). Mất mạng tạm thời hoặc reload trang <strong>không làm dừng job</strong>.
               </p>
+              {reproJobId && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono-num text-[10px] text-slate-400">
+                  <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-300">
+                    Job: {reproJobId}
+                  </span>
+                  <span
+                    className={`rounded border px-2 py-0.5 font-semibold uppercase ${
+                      reproJobStatus === 'running'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : reproJobStatus === 'completed'
+                        ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                        : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {reproJobStatus}
+                  </span>
+                  {reproUpdatedAt && (
+                    <span>Cập nhật: {new Date(reproUpdatedAt).toLocaleTimeString()}</span>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1267,6 +1303,15 @@ export default function VerificationView({ continuousData, backendGate }) {
               )}
             </div>
           </div>
+
+          {reproDisconnected && (
+            <div
+              data-testid="repro-reconnecting-banner"
+              className="rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+            >
+              Đang mất kết nối mạng — job vẫn tiếp tục chạy trên GPU Backend, hệ thống đang tự động kết nối lại...
+            </div>
+          )}
 
           {reproError && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
